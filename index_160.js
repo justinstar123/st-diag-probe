@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.11.1
+ * [diag-probe] 诊断探针 - 前端 v1.11.2
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1 };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: true };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -424,7 +424,15 @@ function toggleConsoleWindow() {
     const ok = buildConsoleWindow();
     if (!ok) {
         showErrorCard('日志窗口创建失败，请截图下方内容反馈：' + (window.__diagLastErr || '未知错误'));
+        return;
     }
+    // iOS 不允许"无手势自动进画中画"，所以借开窗这一次点击立刻进 PiP；
+    // 之后你滑出 Safari，画中画会一直保留
+    try {
+        if (cfg().autoPip !== false) {
+            startPip(document.querySelector('#diag_set_pip'));
+        }
+    } catch (_) {}
 }
 
 // 轻量提示条（让每次点击都有可见反馈）
@@ -846,7 +854,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.11.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.11.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -854,6 +862,7 @@ function buildSettingsPanel() {
             '<button id="diag_set_pip" class="menu_button">📱 后台保活(画中画):关</button>' +
             '<button id="diag_set_piporient" class="menu_button">📐 画中画方向:竖</button>' +
             '<button id="diag_set_winsize" class="menu_button">📐 窗口大小:小</button>' +
+            '<button id="diag_set_autopip" class="menu_button">🖼 开窗即画中画:开</button>' +
             '<button id="diag_set_export" class="menu_button">💾 导出日志</button>' +
             '<button id="diag_set_clear" class="menu_button">🗑 清空日志</button>' +
             '</div>' +
@@ -887,6 +896,15 @@ function buildSettingsPanel() {
         const wsb = block.querySelector('#diag_set_winsize');
         const wsbText = () => '📐 窗口大小:' + (cfg().winSize === 's' ? '小' : cfg().winSize === 'l' ? '大' : '中');
         wsb.textContent = wsbText();
+        const ap = block.querySelector('#diag_set_autopip');
+        const apText = () => '🖼 开窗即画中画:' + (cfg().autoPip === false ? '关' : '开');
+        ap.textContent = apText();
+        ap.onclick = () => {
+            const c3 = cfg();
+            c3.autoPip = c3.autoPip === false;   // 切换
+            save();
+            ap.textContent = apText();
+        };
         wsb.onclick = () => {
             const c2 = cfg();
             c2.winSize = c2.winSize === 's' ? 'm' : c2.winSize === 'm' ? 'l' : 's';
@@ -937,8 +955,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.1 已启动（悬浮球改灰色低存在感）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.2 已启动（开窗即进画中画，滑后台保持）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
