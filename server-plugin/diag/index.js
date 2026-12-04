@@ -101,21 +101,38 @@ function readBark() {
 function saveBark(o) {
     try { fs.writeFileSync(BARK_PATH, JSON.stringify(o, null, 2)); } catch (_) {}
 }
-function sendBark(title, body, force) {
-    const conf = readBark();
-    const base = String(conf.url || '').trim().replace(/\/+$/, '');
-    if (!base) return;
-    const t = Date.now();
-    if (!force && t - lastBarkAt < 4000) return;   // 4 秒内只发一条，防重复
-    lastBarkAt = t;
-    const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) +
-        '?group=st&sound=minuet&icon=' + encodeURIComponent('https://api.day.app/static/icon.png');
+// 把用户粘贴的各种 Bark 写法统一成 https://api.day.app/KEY
+// （App 里复制出来常带 /title/body?group=... 之类，必须剥掉）
+function barkBase(u) {
     try {
-        const lib = url.indexOf('https:') === 0 ? https : require('http');
-        const req = lib.get(url, { timeout: 8000 }, r => { r.resume(); });
-        req.on('error', () => {});
-        req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
-    } catch (_) {}
+        const s = String(u || '').trim();
+        if (!s) return '';
+        const x = new URL(s);
+        const parts = x.pathname.split('/').filter(Boolean);
+        if (!parts.length) return '';
+        return x.origin + '/' + parts[0];
+    } catch (_) { return ''; }
+}
+function sendBark(title, body, force) {
+    return new Promise((resolve) => {
+        const conf = readBark();
+        const base = barkBase(conf.url);
+        if (!base) return resolve({ ok: false, reason: 'no-url' });
+        const t = Date.now();
+        if (!force && t - lastBarkAt < 4000) return resolve({ ok: false, reason: 'throttled' });
+        lastBarkAt = t;
+        const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) + '?group=st&sound=minuet';
+        try {
+            const lib = url.indexOf('https:') === 0 ? https : require('http');
+            const req = lib.get(url, { timeout: 8000 }, r => {
+                let d = '';
+                r.on('data', c => { d += c; });
+                r.on('end', () => resolve({ ok: r.statusCode === 200, status: r.statusCode, body: String(d).slice(0, 300) }));
+            });
+            req.on('error', e => resolve({ ok: false, error: String(e && e.message) }));
+            req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve({ ok: false, error: 'timeout' }); });
+        } catch (e) { resolve({ ok: false, error: String(e && e.message) }); }
+    });
 }
 
 async function init(router) {
@@ -142,14 +159,16 @@ async function init(router) {
         const c = readBark();
         res.json({ configured: !!String(c.url || '').trim() });
     });
-    router.post('/bark', json, (req, res) => {
+    router.post('/bark', json, async (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
-        const url = String((req.body && req.body.url) || '').trim();
-        saveBark({ url });
-        if (req.body && req.body.test && url) {
-            sendBark('✅ Bark 已接通', '以后 AI 回复完成会推送到这里', true);
+        const raw = String((req.body && req.body.url) || '').trim();
+        const base = barkBase(raw);          // 统一剥成 https://api.day.app/KEY
+        saveBark({ url: base });
+        let result = null;
+        if (req.body && req.body.test && base) {
+            result = await sendBark('✅ Bark 已接通', '以后 AI 回复完成会推送到这里', true);
         }
-        res.json({ ok: true, configured: !!url });
+        res.json({ ok: true, configured: !!base, base, result });
     });
 
     router.get('/log', (req, res) => {
@@ -191,7 +210,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.6.0 已加载（自更新 + Bark 推送）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针后端 v1.6.1 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
