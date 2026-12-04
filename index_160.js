@@ -1,11 +1,11 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.14.8
+ * [diag-probe]诊断探针诊断探针 - 前端 v1.14.8通知 - 前端 v1.14.9
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
- * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
- * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
+ * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
+ * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
  *    PC 浮动可拖拽；手机为底部弹层。设置持久化。
- * 4. 📱 iOS 后台保活（双保险）：
+ * 4.  iOS 后台保活（双保险）：
  *    a. Canvas 日志画面 → captureStream + 混入近无声音轨 → 播放中，
  *       Safari 滑到后台时自动弹画中画（visibilitychange 自动请求 + 非静音音轨触发系统接管）
  *    b. 画中画不可用时退回静音音频保活
@@ -62,7 +62,7 @@ function directReport(entry) {
     try {
         window.fetch(`/api/plugins/diag/report?key=${KEY}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json'},
             body: JSON.stringify({ items: [entry] }),
         }).catch(() => {});
     } catch (_) {}
@@ -86,10 +86,10 @@ function push(entry) {
 // ---------- 服务端同步 ----------
 function detectServer() {
     try {
-        window.fetch(`/api/plugins/diag/log?limit=1&key=${KEY}`, { method: 'GET' })
+        window.fetch(`/api/plugins/diag/log?limit=1&key=${KEY}`, { method: 'GET'})
             .then(res => {
                 serverMode = res.ok;
-                push({ t: now(), kind: 'info', note: serverMode ? '检测到服务端插件，静默同步已开启' : '未检测到服务端插件，本地兜底模式' });
+                push({ t: now(), kind: 'info', note: serverMode ? '检测到服务端插件，静默同步已开启': '未检测到服务端插件，本地兜底模式'});
             })
             .catch(() => { serverMode = false; });
     } catch (_) { serverMode = false; }
@@ -101,7 +101,7 @@ function flushServer() {
     try {
         window.fetch(`/api/plugins/diag/report?key=${KEY}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json'},
             body: JSON.stringify({ items: batch }),
         }).then(res => {
             if (!res.ok) pending.unshift(...batch);
@@ -135,7 +135,7 @@ function notifyDone(src) {
     lastDoneAt = t;
     pipDoneUntil = t + 20000;
     try { startPipLoops(); } catch (_) {}
-    try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成' }); } catch (_) {}
+    try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成'}); } catch (_) {}
     try { flushServer(); } catch (_) {}
 }
 
@@ -163,7 +163,7 @@ function hookEvents() {
             });
         }
     } catch (e) {
-        push({ t: now(), kind: 'info', note: '事件钩子安装失败(不影响fetch记录): ' + e.message });
+        push({ t: now(), kind: 'info', note: '事件钩子安装失败(不影响fetch记录): '+ e.message });
     }
 }
 
@@ -172,17 +172,17 @@ function winDims() {
     const isMobile = window.innerWidth <= 768;
     const c = cfg();
     if (isMobile) {
-        const v = { s: '40vh', m: '62vh', l: '85vh' };
-        const h = { s: '28vh', m: '42vh', l: '58vh' };
-        return { w: '100vw', h: (c.winOrient === 'h' ? h : v)[c.winSize] };
+        const v = { s: '40vh', m: '62vh', l: '85vh'};
+        const h = { s: '28vh', m: '42vh', l: '58vh'};
+        return { w: '100vw', h: (c.winOrient === 'h'? h : v)[c.winSize] };
     }
     const base = { s: [420, 320], m: [560, 420], l: [760, 560] };
     let [w, h] = base[c.winSize] || base.m;
     if (c.winOrient === 'v') { const t = w; w = h; h = t; }
-    return { w: w + 'px', h: h + 'px' };
+    return { w: w + 'px', h: h + 'px'};
 }
 
-// ---------- 🖥 日志窗口 ----------
+// ----------  日志窗口 ----------
 function buildConsoleWindow() {
     try {
         const d = winDims();
@@ -195,17 +195,17 @@ function buildConsoleWindow() {
         win.id = 'diag-console-win';
         win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
         win.innerHTML =
-            '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:flex-start;justify-content:flex-start;padding:3px;box-sizing:border-box;cursor:move;touch-action:none;z-index:3;">' +
-            '<span style="width:5px;height:5px;border-radius:50%;background:rgba(46,104,60,.95);display:block;"></span>' +
-            '</div>' +
-            '<div class="dc-bodywrap" style="position:relative;flex:1;overflow:hidden;">' +
-            '<pre class="dc-body" style="position:absolute;left:0;top:0;width:182%;height:182%;transform:scale(0.55);transform-origin:0 0;margin:0;padding:2px 3px;overflow:auto;font-size:8px;line-height:1.2;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>' +
-            '</div>' +
-            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;z-index:3;">' +
-            '<span style="position:absolute;right:0;bottom:0;width:7px;height:7px;display:block;background:linear-gradient(135deg,transparent 40%,rgba(126,231,135,.55) 40%);border-bottom-right-radius:6px;"></span>' +
+            '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:flex-start;justify-content:flex-start;padding:3px;box-sizing:border-box;cursor:move;touch-action:none;z-index:3;">'+
+            '<span style="width:5px;height:5px;border-radius:50%;background:rgba(46,104,60,.95);display:block;"></span>'+
+            '</div>'+
+            '<div class="dc-bodywrap" style="position:relative;flex:1;overflow:hidden;">'+
+            '<pre class="dc-body" style="position:absolute;left:0;top:0;width:182%;height:182%;transform:scale(0.55);transform-origin:0 0;margin:0;padding:2px 3px;overflow:auto;font-size:8px;line-height:1.2;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>'+
+            '</div>'+
+            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;z-index:3;">'+
+            '<span style="position:absolute;right:0;bottom:0;width:7px;height:7px;display:block;background:linear-gradient(135deg,transparent 40%,rgba(126,231,135,.55) 40%);border-bottom-right-radius:6px;"></span>'+
             '</div>';
         document.body.appendChild(win);
-        consoleWin = win;   // ★ 关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
+        consoleWin = win;   //  关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
         // 用非模态 show()：同样进 top layer，但不挡页面（可继续操作酒馆）
         let shownBy = 'none';
         try {
@@ -232,13 +232,13 @@ function buildConsoleWindow() {
                 } catch (_) {}
                 const visible = r.width > 60 && r.height > 60 && r.bottom > 10 && r.right > 10 &&
                     r.top < (window.innerHeight - 10) && r.left < (window.innerWidth - 10) && onTop;
-                push({ t: now(), kind: 'info', note: 'win-check ' + shownBy + ' rect=' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' top=' + (onTop ? 1 : 0) });
+                push({ t: now(), kind: 'info', note: 'win-check '+ shownBy + 'rect='+ Math.round(r.left) + ','+ Math.round(r.top) + ''+ Math.round(r.width) + 'x'+ Math.round(r.height) + 'top='+ (onTop ? 1 : 0) });
                 if (!visible) {
                     try { win.close(); } catch (_) {}
                     try { win.remove(); } catch (_) {}
                     consoleWin = null;
                     mountInlineLog();
-                    showToast('日志已显示在「扩展设置 → 🖥 诊断探针」面板内');
+                    showToast('日志已显示在「扩展设置 →诊断探针&通知」面板内');
                 }
             } catch (_) {}
         }, 120);
@@ -378,7 +378,7 @@ function buildConsoleWindow() {
         async function refresh() {
             if (consolePaused || !document.body.contains(win)) return;
             try {
-                const res = await window.fetch(consoleUrl() + '&t=' + Date.now());
+                const res = await window.fetch(consoleUrl() + '&t='+ Date.now());
                 const text = await res.text();
                 if (!document.body.contains(win)) return;
                 const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
@@ -391,15 +391,15 @@ function buildConsoleWindow() {
         consoleTimer = setInterval(refresh, Number(cfg().refreshMs) || 2500);
         return true;
     } catch (e) {
-        const msg = String((e && e.message) || e) + ' | ' + String((e && e.stack) || '').split('\n').slice(0, 2).join(' ');
+        const msg = String((e && e.message) || e) + '| '+ String((e && e.stack) || '').split('\n').slice(0, 2).join('');
         window.__diagLastErr = msg;
         push({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg });
         directReport({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg });
-        showErrorCard('日志窗口创建失败：\n' + msg);
+        showErrorCard('日志窗口创建失败：\n'+ msg);
         return false;
     }
 }
-// 兜底：把日志直接嵌进「扩展设置 → 🖥 诊断探针」面板里（在文档流内，一定看得见）
+// 兜底：把日志直接嵌进「扩展设置 →诊断探针&通知」面板里（在文档流内，一定看得见）
 let inlineTimer = null;
 function mountInlineLog() {
     try {
@@ -413,7 +413,7 @@ function mountInlineLog() {
             host.appendChild(box);
         }
         const pull = () => {
-            window.fetch(consoleUrl() + '&t=' + Date.now())
+            window.fetch(consoleUrl() + '&t='+ Date.now())
                 .then(r => r.text())
                 .then(t => {
                     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -424,7 +424,7 @@ function mountInlineLog() {
         pull();
         if (inlineTimer) clearInterval(inlineTimer);
         inlineTimer = setInterval(pull, Number(cfg().refreshMs) || 2500);
-        try { box.scrollIntoView({ block: 'center' }); } catch (_) { try { box.scrollIntoView(); } catch (__) {} }
+        try { box.scrollIntoView({ block: 'center'}); } catch (_) { try { box.scrollIntoView(); } catch (__) {} }
         return true;
     } catch (_) { return false; }
 }
@@ -432,12 +432,12 @@ function mountInlineLog() {
 function toggleConsoleWindow() {
     // 任何一次点击都留痕：万一仍无反应，我远程能看到"点击已到达"还是"根本没触发"
     try {
-        push({ t: now(), kind: 'info', note: 'orb-click/打开日志窗口' });
-        directReport({ t: now(), kind: 'info', note: 'open-console-click' });
+        push({ t: now(), kind: 'info', note: 'orb-click/打开日志窗口'});
+        directReport({ t: now(), kind: 'info', note: 'open-console-click'});
     } catch (_) {}
     // 旧引用若已不在页面上（失效），不要当"已打开"而吞掉点击
     if (consoleWin && !document.body.contains(consoleWin)) consoleWin = null;
-    if (consoleWin && consoleWin.tagName === 'DIALOG' && !consoleWin.open) {
+    if (consoleWin && consoleWin.tagName === 'DIALOG'&& !consoleWin.open) {
         try { consoleWin.remove(); } catch (_) {}
         consoleWin = null;
     }
@@ -447,10 +447,10 @@ function toggleConsoleWindow() {
         consoleWin = null; consoleApplyDims = null;
         return;
     }
-    showToast('🖥 正在打开日志窗口…');
+    showToast('正在打开日志窗口…');
     const ok = buildConsoleWindow();
     if (!ok) {
-        showErrorCard('日志窗口创建失败，请截图下方内容反馈：' + (window.__diagLastErr || '未知错误'));
+        showErrorCard('日志窗口创建失败，请截图下方内容反馈：'+ (window.__diagLastErr || '未知错误'));
         return;
     }
     // 画中画与日志窗已解绑：开窗不再触发任何画中画动作
@@ -478,14 +478,14 @@ function showErrorCard(msg) {
         card = document.createElement('div');
         card.id = 'diag-error-card';
         card.style.cssText = 'position:fixed;left:12px;right:12px;top:20%;z-index:2147483600;background:rgba(40,12,12,.96);color:#ffb4b4;border:1px solid #e05252;border-radius:12px;padding:14px;font-size:13px;line-height:1.6;box-shadow:0 10px 30px rgba(0,0,0,.5);';
-        card.innerHTML = '<b>🖥 诊断探针 · 错误</b><div style="margin-top:8px;word-break:break-all;">' + String(msg).replace(/</g, '&lt;') + '</div>' +
+        card.innerHTML = '<b>诊断探针&通知 · 错误</b><div style="margin-top:8px;word-break:break-all;">'+ String(msg).replace(/</g, '&lt;') + '</div>'+
             '<div style="margin-top:10px;text-align:right;"><button style="background:#e05252;border:none;color:#fff;padding:4px 12px;border-radius:6px;">关闭</button></div>';
         card.querySelector('button').onclick = () => card.remove();
         document.body.appendChild(card);
     } catch (_) {}
 }
 
-// ---------- 📱 画中画保活（双保险：音轨自动PiP + visibilitychange请求） ----------
+// ----------  画中画保活（双保险：音轨自动PiP + visibilitychange请求） ----------
 function ensurePipMedia() {
     if (pipCanvas && pipVideo) return;
     pipCanvas = document.createElement('canvas');
@@ -537,8 +537,8 @@ function drawPipCanvas() {
     pipCtx.fillRect(0, 0, w, h);
     // 顶部标题
     pipCtx.fillStyle = '#7ee787';
-    pipCtx.font = 'bold ' + (vertical ? 18 : 16) + 'px monospace';
-    pipCtx.fillText('🖥 ST 后台日志', 14, 28);
+    pipCtx.font = 'bold '+ (vertical ? 18 : 16) + 'px monospace';
+    pipCtx.fillText('ST 后台日志', 14, 28);
     // LIVE 闪烁点
     if (Math.floor(Date.now() / 600) % 2 === 0) {
         pipCtx.fillStyle = '#3fb950';
@@ -551,7 +551,7 @@ function drawPipCanvas() {
     pipCtx.beginPath(); pipCtx.moveTo(12, 40); pipCtx.lineTo(w - 12, 40); pipCtx.stroke();
     pipCtx.fillStyle = '#8b949e';
     pipCtx.font = '11px monospace';
-    pipCtx.fillText('更新于 ' + now(), 14, 56);
+    pipCtx.fillText('更新于 '+ now(), 14, 56);
 
     // 正文：最新内容永远贴底显示（按行拆分后再折行，避免长行错位）
     const top = 66, bottom = h - 30;
@@ -574,7 +574,7 @@ function drawPipCanvas() {
     pipCtx.fillRect(0, h - 26, w, 26);
     pipCtx.fillStyle = '#7ee787';
     pipCtx.font = '11px monospace';
-    pipCtx.fillText(isPipActive ? '画中画运行中 · 3 秒刷新' : '画中画未激活', 14, h - 8);
+    pipCtx.fillText(isPipActive ? '画中画运行中 · 3 秒刷新': '画中画未激活', 14, h - 8);
 
     // 回复完成：绿色对勾横幅（显示 20 秒）
     if (Date.now() < pipDoneUntil) {
@@ -607,7 +607,7 @@ function applyPipDims() {
 }
 function updatePipText() {
     try {
-        window.fetch(consoleUrl() + '&t=' + Date.now())
+        window.fetch(consoleUrl() + '&t='+ Date.now())
             .then(res => res.text())
             .then(t => { pipLatestText = t || '(空)'; })
             .catch(() => { pipLatestText = '(拉取失败，稍后重试)'; });
@@ -635,7 +635,7 @@ function armPipForBackground() {
         if (p && p.catch) p.catch(() => {});
         if (!pipArmed) {
             pipArmed = true;
-            push({ t: now(), kind: 'info', note: '画中画已待命：滑出 Safari 自动进入画中画' });
+            push({ t: now(), kind: 'info', note: '画中画已待命：滑出 Safari 自动进入画中画'});
         }
     } catch (_) {}
 }
@@ -650,25 +650,25 @@ function startPip(btn) {
         if (typeof pipVideo.webkitSetPresentationMode === 'function') {
             try {
                 pipVideo.webkitSetPresentationMode('picture-in-picture');
-                push({ t: now(), kind: 'info', note: '画中画请求成功发出(webkit,' + tag + ')' });
+                push({ t: now(), kind: 'info', note: '画中画请求成功发出(webkit,'+ tag + ')'});
                 setTimeout(() => {
                     if (document.pictureInPictureElement) isPipActive = true;
                 }, 800);
                 return;
             } catch (e) {
-                push({ t: now(), kind: 'info', note: 'webkit 画中画失败(' + tag + '):' + String(e && e.message) });
+                push({ t: now(), kind: 'info', note: 'webkit 画中画失败('+ tag + '):'+ String(e && e.message) });
             }
         }
         if (typeof pipVideo.requestPictureInPicture === 'function') {
             pipVideo.requestPictureInPicture().then(() => {
                 isPipActive = true;
-                if (btn) btn.textContent = '📱 后台保活:开';
-                push({ t: now(), kind: 'info', note: '画中画开启(requestPiP,' + tag + ')' });
+                if (btn) btn.textContent = '后台保活:开';
+                push({ t: now(), kind: 'info', note: '画中画开启(requestPiP,'+ tag + ')'});
             }).catch(() => {
-                push({ t: now(), kind: 'info', note: '画中画请求被拒(' + tag + '),状态=' + pipVideo.readyState + ' paused=' + pipVideo.paused });
+                push({ t: now(), kind: 'info', note: '画中画请求被拒('+ tag + '),状态='+ pipVideo.readyState + 'paused='+ pipVideo.paused });
             });
         } else {
-            push({ t: now(), kind: 'info', note: '此浏览器不支持网页画中画(' + tag + ')' });
+            push({ t: now(), kind: 'info', note: '此浏览器不支持网页画中画('+ tag + ')'});
         }
     };
     // 立刻试一次（手势内），再等视频真正出帧后补一次
@@ -683,7 +683,7 @@ function stopPip(btn) {
     try { if (pipVideo && pipVideo.webkitSetPresentationMode) pipVideo.webkitSetPresentationMode('inline'); } catch (_) {}
     stopPipLoops();
     isPipActive = false;
-    if (btn) btn.textContent = '📱 后台保活:关';
+    if (btn) btn.textContent = '后台保活:关';
 }
 function togglePip(btn) {
     if (isPipActive) { stopPip(btn); return; }
@@ -705,10 +705,10 @@ function tryEnterPip(src) {
         try { if (pipVideo.paused) { const p = pipVideo.play(); if (p && p.catch) p.catch(() => {}); } } catch (_) {}
         if (typeof pipVideo.webkitSetPresentationMode === 'function') {
             pipVideo.webkitSetPresentationMode('picture-in-picture');
-            push({ t: now(), kind: 'info', note: src + ' → 自动画中画(webkitSetPresentationMode)' });
+            push({ t: now(), kind: 'info', note: src + '→ 自动画中画(webkitSetPresentationMode)'});
         } else if (typeof pipVideo.requestPictureInPicture === 'function') {
             pipVideo.requestPictureInPicture().then(() => {
-                push({ t: now(), kind: 'info', note: src + ' → 自动画中画(requestPictureInPicture)' });
+                push({ t: now(), kind: 'info', note: src + '→ 自动画中画(requestPictureInPicture)'});
             }).catch(() => {});
         }
     } catch (_) {}
@@ -717,7 +717,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && cfg
 document.addEventListener('pagehide', () => { if (cfg().pipOn === true) tryEnterPip('pagehide'); });
 window.addEventListener('blur', () => { if (document.hidden && cfg().pipOn === true) tryEnterPip('blur'); });
 
-// ---------- 🔇 静音音频保活（兜底） ----------
+// ----------  静音音频保活（兜底） ----------
 let kaBtnRef = null;
 function toggleKeepalive(btn) {
     kaBtnRef = btn || kaBtnRef;
@@ -725,7 +725,7 @@ function toggleKeepalive(btn) {
         if (kaAudio) {
             kaAudio.pause(); kaAudio = null;
             if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
-            if (kaBtnRef) kaBtnRef.textContent = '🔔 保活:关';
+            if (kaBtnRef) kaBtnRef.textContent = '保活:关';
             return;
         }
         kaAudio = new Audio(makeSilentWavUrl(3));
@@ -733,12 +733,12 @@ function toggleKeepalive(btn) {
         kaAudio.volume = 0.02;
         kaAudio.play().then(() => {
             if (navigator.mediaSession) {
-                navigator.mediaSession.metadata = new MediaMetadata({ title: 'SillyTavern 后台保活', artist: 'diag-probe' });
+                navigator.mediaSession.metadata = new MediaMetadata({ title: 'SillyTavern 后台保活', artist: 'diag-probe'});
                 navigator.mediaSession.playbackState = 'playing';
             }
-            if (kaBtnRef) kaBtnRef.textContent = '🔔 保活:开';
-        }).catch(err => alert('保活启动失败（需要点一下屏幕解锁播放）: ' + err.message));
-    } catch (err) { alert('保活失败: ' + err.message); }
+            if (kaBtnRef) kaBtnRef.textContent = '保活:开';
+        }).catch(err => alert('保活启动失败（需要点一下屏幕解锁播放）: '+ err.message));
+    } catch (err) { alert('保活失败: '+ err.message); }
 }
 function makeSilentWavUrl(seconds) {
     const rate = 8000, ch = 1, bits = 16;
@@ -759,10 +759,10 @@ function makeSilentWavUrl(seconds) {
     for (let i = 0; i < bytes.length; i += 0x8000) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     }
-    return 'data:audio/wav;base64,' + btoa(bin);
+    return 'data:audio/wav;base64,'+ btoa(bin);
 }
 
-// ---------- 🟢 贴边悬浮球（z-index 拉满，双端可见） ----------
+// ----------  贴边悬浮球（z-index 拉满，双端可见） ----------
 const ORB_W = 28, ORB_H = 36, SNAP = 16;
 const orbState = { dock: 'right', y: Math.round(window.innerHeight * 0.45) };
 let orbEl = null;
@@ -781,7 +781,7 @@ function orbTap(src) {
     if (t < orbDragGuardUntil) return;       // 刚拖完，忽略这次
     if (t - orbLastAct < 400) return;        // 多通道防重
     orbLastAct = t;
-    try { push({ t: now(), kind: 'info', note: 'orb-tap:' + src }); } catch (_) {}
+    try { push({ t: now(), kind: 'info', note: 'orb-tap:'+ src }); } catch (_) {}
     onClickOrb();
 }
 function tapOnOwnPanel(x, y) {
@@ -803,17 +803,17 @@ document.addEventListener('touchend', (e) => {
 function applyOrbPos() {
     if (!orbEl) return;
     orbEl.style.top = orbState.y + 'px';
-    orbEl.style.right = orbState.dock === 'right' ? '0px' : 'auto';
-    orbEl.style.left = orbState.dock === 'left' ? '0px' : 'auto';
-    orbEl.style.borderRadius = orbState.dock === 'right' ? '9px 0 0 9px' : '0 9px 9px 0';
-    orbEl.style.transform = orbState.dock === 'right' ? 'translateX(4px)' : 'translateX(-4px)';
+    orbEl.style.right = orbState.dock === 'right'? '0px': 'auto';
+    orbEl.style.left = orbState.dock === 'left'? '0px': 'auto';
+    orbEl.style.borderRadius = orbState.dock === 'right'? '9px 0 0 9px': '0 9px 9px 0';
+    orbEl.style.transform = orbState.dock === 'right'? 'translateX(4px)': 'translateX(-4px)';
 }
-function orbDockX() { return orbState.dock === 'right' ? window.innerWidth - ORB_W : 0; }
+function orbDockX() { return orbState.dock === 'right'? window.innerWidth - ORB_W : 0; }
 function onClickOrb() { toggleConsoleWindow(); }
 function setOrbVisible(v) {
     try {
         if (v && !orbEl) buildOrb();
-        if (orbEl) orbEl.style.display = v ? 'flex' : 'none';
+        if (orbEl) orbEl.style.display = v ? 'flex': 'none';
     } catch (_) {}
 }
 function buildOrb() {
@@ -821,8 +821,8 @@ function buildOrb() {
     orbEl = document.createElement('div');
     orbEl.id = 'diag-orb';
     orbEl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa4ae" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20.4 7v10L12 21.4 3.6 17V7z"/><path d="M9.6 10.6 12 13l-2.4 2.4"/><path d="M13.4 15.4h3"/></svg>';
-    orbEl.title = 'ST 诊断探针：点击打开日志窗口（双击日志窗可关闭）';
-    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(28,30,34,.92);color:#9aa4ae;cursor:pointer;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;border:1px solid rgba(154,164,174,.45);border-radius:9px 0 0 9px;filter:drop-shadow(0 4px 10px rgba(0,0,0,.28));';
+    orbEl.title = 'ST诊断探针：点击打开日志窗口（双击日志窗可关闭）';
+    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:'+ orbState.y + 'px;width:'+ ORB_W + 'px;height:'+ ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(28,30,34,.92);color:#9aa4ae;cursor:pointer;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;border:1px solid rgba(154,164,174,.45);border-radius:9px 0 0 9px;filter:drop-shadow(0 4px 10px rgba(0,0,0,.28));';
     applyOrbPos();
     document.body.appendChild(orbEl);
     if (cfg().showOrb === false) orbEl.style.display = 'none';
@@ -860,7 +860,7 @@ function buildOrb() {
         const right = window.innerWidth - (left + ORB_W);
         if (left <= SNAP) orbState.dock = 'left';
         else if (right <= SNAP) orbState.dock = 'right';
-        else orbState.dock = right < left ? 'right' : 'left';
+        else orbState.dock = right < left ? 'right': 'left';
         orbState.y = Math.max(0, Math.min(window.innerHeight - ORB_H, parseFloat(orbEl.style.top) || orbState.y));
         applyOrbPos();
     }
@@ -906,12 +906,12 @@ function buildSettingsPanel() {
         const block = document.createElement('div');
         block.id = 'diag-settings-block';
         block.className = 'extension_settings diag-settings-block';
-        const row = (name, ctrl) => '<div class="diag-row"><span class="diag-name">' + name + '</span><span class="diag-ctrl">' + ctrl + '</span></div>';
+        const row = (name, ctrl) => '<div class="diag-row"><span class="diag-name">'+ name + '</span><span class="diag-ctrl">'+ ctrl + '</span></div>';
         block.innerHTML =
-            '<div class="inline-drawer">' +
-            '<div class="inline-drawer-toggle inline-drawer-header"><b>🖥 诊断探针</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>' +
-            '<div class="inline-drawer-content">' +
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.8</b></div>' +
+            '<div class="inline-drawer">'+
+            '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
+            '<div class="inline-drawer-content">'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.9</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -924,10 +924,10 @@ function buildSettingsPanel() {
             row('日志数据', '<button id="diag_set_export" class="menu_button">导出</button><button id="diag_set_clear" class="menu_button">清空</button>') +
             '</div></div>';
         host.appendChild(block);
-        const $ = (id) => block.querySelector('#' + id);
+        const $ = (id) => block.querySelector('#'+ id);
 
         const orbBtn = $('diag_set_orb');
-        const syncOrb = () => { const on = cfg().showOrb !== false; orbBtn.textContent = on ? '开' : '关'; orbBtn.classList.toggle('on', on); };
+        const syncOrb = () => { const on = cfg().showOrb !== false; orbBtn.textContent = on ? '开': '关'; orbBtn.classList.toggle('on', on); };
         syncOrb();
         orbBtn.onclick = () => {
             const cc = cfg(); cc.showOrb = cc.showOrb === false; save();
@@ -935,7 +935,7 @@ function buildSettingsPanel() {
         };
 
         const winBtn = $('diag_set_win');
-        const syncWin = () => { const on = !!consoleWin; winBtn.textContent = on ? '开' : '关'; winBtn.classList.toggle('on', on); };
+        const syncWin = () => { const on = !!consoleWin; winBtn.textContent = on ? '开': '关'; winBtn.classList.toggle('on', on); };
         syncWin();
         winBtn.onclick = () => {
             if (consoleWin) { try { if (consoleClose) consoleClose(); } catch (_) {} }
@@ -944,7 +944,7 @@ function buildSettingsPanel() {
         };
 
         const pipBtn = $('diag_set_pip');
-        const syncPip = () => { const on = cfg().pipOn === true; pipBtn.textContent = on ? '开' : '关'; pipBtn.classList.toggle('on', on); };
+        const syncPip = () => { const on = cfg().pipOn === true; pipBtn.textContent = on ? '开': '关'; pipBtn.classList.toggle('on', on); };
         syncPip();
         pipBtn.onclick = () => {
             const cc = cfg();
@@ -975,29 +975,29 @@ function buildSettingsPanel() {
             window.fetch(`/api/plugins/diag/bark?key=${KEY}`)
                 .then(r => r.json())
                 .then(j => {
-                    bks.textContent = j.configured ? '✅ 已配置' : '未配置';
+                    bks.textContent = j.configured ? '已配置': '未配置';
                     if (j.url) bk.value = j.url;   // 自动回填，省得每次更新重填
                 })
-                .catch(() => { bks.textContent = '❌ 后端未连接'; });
+                .catch(() => { bks.textContent = '后端未连接'; });
         };
         refreshBark();
         $('diag_set_bark_save').onclick = () => {
             bks.textContent = '保存中…';
             window.fetch(`/api/plugins/diag/bark?key=${KEY}`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json'},
                 body: JSON.stringify({ url: bk.value.trim(), test: true }),
             }).then(r => r.json()).then(j => {
                 if (j.base) bk.value = j.base;
                 if (!j.configured) { bks.textContent = '已清空'; return; }
-                bks.textContent = (j.result && j.result.ok) ? '✅ 测试已发送' : ('❌ ' + JSON.stringify(j.result || {}));
-            }).catch(() => { bks.textContent = '❌ 保存失败'; });
+                bks.textContent = (j.result && j.result.ok) ? '测试已发送': ('失败：'+ JSON.stringify(j.result || {}));
+            }).catch(() => { bks.textContent = '保存失败'; });
         };
 
         $('diag_set_export').onclick = () => {
             const list = lsRead();
             const lines = list.map(o => JSON.stringify(o)).join('\n');
-            const blob = new Blob([lines || '(无记录)'], { type: 'application/jsonl' });
+            const blob = new Blob([lines || '(无记录)'], { type: 'application/jsonl'});
             const a = document.createElement('a');
             a.href = URL.createObjectURL(blob);
             a.download = 'diag_log.jsonl';
@@ -1006,9 +1006,9 @@ function buildSettingsPanel() {
         };
         $('diag_set_clear').onclick = () => { lsWrite([]); };
 
-        window.fetch(`/api/plugins/diag/log?limit=1&key=${KEY}`, { method: 'GET' })
-            .then(res => { $('diag_set_server').textContent = res.ok ? '✅ 已连接' : '❌ 未连接'; })
-            .catch(() => { $('diag_set_server').textContent = '❌ 未连接'; });
+        window.fetch(`/api/plugins/diag/log?limit=1&key=${KEY}`, { method: 'GET'})
+            .then(res => { $('diag_set_server').textContent = res.ok ? '已连接': '未连接'; })
+            .catch(() => { $('diag_set_server').textContent = '未连接'; });
 
         setInterval(() => { try { syncWin(); syncPip(); syncOrb(); } catch (_) {} }, 1200);
     } catch (e) {
@@ -1024,7 +1024,7 @@ function boot() {
         buildSettingsPanel();
     } catch (e) {
         const msg = String((e && e.message) || e);
-        try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
+        try { alert('【诊断探针】启动异常：\n'+ msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
     // 一次性迁移：默认切到"很小的竖窗"，清掉之前记住的自定义尺寸
@@ -1039,11 +1039,11 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.8 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.9 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
-            const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
+            const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
             push({ t: now(), kind: 'error', where: 'window.onerror', msg: m });
             window.__diagLastErr = m;
         });
@@ -1069,7 +1069,7 @@ function boot() {
         } catch (_) {}
     }, 700);
 }
-if (document.readyState === 'complete' || document.readyState === 'interactive') {
+if (document.readyState === 'complete'|| document.readyState === 'interactive') {
     setTimeout(boot, 1500);
 } else {
     window.addEventListener('load', () => setTimeout(boot, 1500));

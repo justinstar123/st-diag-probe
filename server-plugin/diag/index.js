@@ -212,7 +212,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.6.3 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.6.3 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
@@ -223,7 +223,7 @@ module.exports = {
     exit,
     info: {
         id: 'diag',
-        name: '诊断探针',
+        name: '诊断探针&通知',
         description: '记录酒馆全部动作耗时与结果，提供服务器控制台日志小窗与健康状态。',
     },
 };
