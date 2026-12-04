@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.10.1
+ * [diag-probe] 诊断探针 - 前端 v1.10.2
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -165,9 +165,13 @@ function buildConsoleWindow() {
         win.id = 'diag-console-win';
         win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
         win.innerHTML =
-            '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:3px;top:3px;width:13px;height:13px;border-radius:50%;background:rgba(126,231,135,.9);box-shadow:0 0 6px rgba(126,231,135,.65);cursor:move;touch-action:none;z-index:3;"></div>' +
-            '<pre class="dc-body" style="margin:0;padding:3px 4px;flex:1;overflow:auto;font-size:8px;line-height:1.2;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>' +
-            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 45%,rgba(126,231,135,.55) 45%);border-bottom-right-radius:10px;"></div>';
+            '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:flex-start;justify-content:flex-start;padding:3px;box-sizing:border-box;cursor:move;touch-action:none;z-index:3;">' +
+            '<span style="width:5px;height:5px;border-radius:50%;background:rgba(46,104,60,.95);display:block;"></span>' +
+            '</div>' +
+            '<pre class="dc-body" style="margin:0;padding:2px 3px;flex:1;overflow:auto;font-size:6px;line-height:1.15;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>' +
+            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;z-index:3;">' +
+            '<span style="position:absolute;right:0;bottom:0;width:7px;height:7px;display:block;background:linear-gradient(135deg,transparent 40%,rgba(126,231,135,.55) 40%);border-bottom-right-radius:6px;"></span>' +
+            '</div>';
         document.body.appendChild(win);
         consoleWin = win;   // ★ 关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
         // 用非模态 show()：同样进 top layer，但不挡页面（可继续操作酒馆）
@@ -273,32 +277,52 @@ function buildConsoleWindow() {
                 showToast('已记住这个大小');
             } catch (_) {}
         });
-        // 左上角小绿点：按住拖动整个窗口（松手记住位置）
+        // 左上角小绿点：用 document 级监听（不依赖指针捕获，手指滑出小点也能拖）
         const dg = win.querySelector('.dc-drag');
         let dgStart = null;
-        dg.addEventListener('pointerdown', (e) => {
-            e.preventDefault(); e.stopPropagation();
-            const r = win.getBoundingClientRect();
-            dgStart = { x: e.clientX, y: e.clientY, l: r.left, t: r.top };
-            try { dg.setPointerCapture(e.pointerId); } catch (_) {}
-        });
-        dg.addEventListener('pointermove', (e) => {
+        let lastDragEnd = 0;
+        let lastStartAt = 0;
+        const dgMove = (e) => {
             if (!dgStart) return;
-            const nx = Math.max(0, Math.min(window.innerWidth - 40, dgStart.l + (e.clientX - dgStart.x)));
-            const ny = Math.max(0, Math.min(window.innerHeight - 40, dgStart.t + (e.clientY - dgStart.y)));
+            const p = (e.touches && e.touches[0]) || e;
+            if (!p) return;
+            try { e.preventDefault(); } catch (_) {}
+            const nx = Math.max(0, Math.min(window.innerWidth - 30, dgStart.l + (p.clientX - dgStart.x)));
+            const ny = Math.max(0, Math.min(window.innerHeight - 30, dgStart.t + (p.clientY - dgStart.y)));
             win.style.left = nx + 'px'; win.style.top = ny + 'px';
             win.style.right = 'auto'; win.style.bottom = 'auto';
-        });
-        dg.addEventListener('pointerup', () => {
+        };
+        const dgEnd = () => {
             if (!dgStart) return;
             dgStart = null;
+            lastDragEnd = Date.now();
+            document.removeEventListener('pointermove', dgMove, true);
+            document.removeEventListener('pointerup', dgEnd, true);
+            document.removeEventListener('touchmove', dgMove, true);
+            document.removeEventListener('touchend', dgEnd, true);
             try {
                 const r = win.getBoundingClientRect();
                 const c = cfg();
                 c.winX = Math.round(r.left); c.winY = Math.round(r.top);
                 save();
             } catch (_) {}
-        });
+        };
+        const dgStartFn = (cx, cy, ev) => {
+            if (Date.now() - lastStartAt < 80) return;
+            lastStartAt = Date.now();
+            if (ev) { try { ev.preventDefault(); ev.stopPropagation(); } catch (_) {} }
+            const r = win.getBoundingClientRect();
+            dgStart = { x: cx, y: cy, l: r.left, t: r.top };
+            document.addEventListener('pointermove', dgMove, true);
+            document.addEventListener('pointerup', dgEnd, true);
+            document.addEventListener('touchmove', dgMove, { passive: false, capture: true });
+            document.addEventListener('touchend', dgEnd, true);
+        };
+        dg.addEventListener('pointerdown', (e) => dgStartFn(e.clientX, e.clientY, e));
+        dg.addEventListener('touchstart', (e) => {
+            const t = e.touches && e.touches[0];
+            if (t) dgStartFn(t.clientX, t.clientY, e);
+        }, { passive: false });
         const closeWin = () => {
             clearInterval(consoleTimer); consoleTimer = null;
             consoleWin = null; consoleApplyDims = null; consoleClose = null;
@@ -314,6 +338,8 @@ function buildConsoleWindow() {
         win.addEventListener('click', (e) => {
             const tgt = e.target;
             if (tgt && tgt.classList && (tgt.classList.contains('dc-drag') || tgt.classList.contains('dc-resize'))) return;
+            if (tgt && tgt.parentElement && tgt.parentElement.classList && tgt.parentElement.classList.contains('dc-resize')) return;
+            if (Date.now() - lastDragEnd < 450) return;
             const t = Date.now();
             if (t - lastTap < 350) { lastTap = 0; closeWin(); return; }
             lastTap = t;
@@ -810,7 +836,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.10.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.10.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -901,8 +927,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.10.1 已启动（非模态不挡页面·8px 字·左上绿点拖动）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.10.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.10.2 已启动（6px 极小字·暗绿小点·拖动改 document 级）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.10.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
