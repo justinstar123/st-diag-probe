@@ -113,6 +113,15 @@ function barkBase(u) {
         return x.origin + '/' + parts[0];
     } catch (_) { return ''; }
 }
+// 从保存的地址里取出用户自己写的参数（?sound=none&icon=... 等），发推送时自动带上
+function barkUserParams(u) {
+    try {
+        const s = String(u || '').trim();
+        if (!s) return null;
+        const x = new URL(s);
+        return x.search ? x.searchParams : null;
+    } catch (_) { return null; }
+}
 function sendBark(title, body, force) {
     return new Promise((resolve) => {
         const conf = readBark();
@@ -121,7 +130,13 @@ function sendBark(title, body, force) {
         const t = Date.now();
         if (!force && t - lastBarkAt < 4000) return resolve({ ok: false, reason: 'throttled' });
         lastBarkAt = t;
-        const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) + '?group=st&sound=none';
+        // 默认：静音、分组 st；用户在地址里写的参数优先（?sound=alarm&icon=... 会覆盖默认）
+        const qs = new URLSearchParams();
+        qs.set('group', 'st');
+        qs.set('sound', 'none');
+        const up = barkUserParams(conf.url);
+        if (up) up.forEach((v, k) => { if (k) qs.set(k, v); });
+        const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) + '?' + qs.toString();
         try {
             const lib = url.indexOf('https:') === 0 ? https : require('http');
             const req = lib.get(url, { timeout: 8000 }, r => {
@@ -222,7 +237,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.6.5 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.6.6 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
