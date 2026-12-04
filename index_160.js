@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.7.0
+ * [diag-probe] 诊断探针 - 前端 v1.8.0
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -157,9 +157,11 @@ function buildConsoleWindow() {
         const isMob = window.innerWidth <= 768;
         const stale = document.getElementById('diag-console-win');
         if (stale) stale.remove();
-        const win = document.createElement('div');
+        // 用原生 <dialog> 承载：show() 会把它放进浏览器的 top layer，
+        // 彻底绕开"z-index 再高也被某个层叠上下文压住"的问题（手机上尤其常见）
+        const win = document.createElement('dialog');
         win.id = 'diag-console-win';
-        win.style.cssText = `position:fixed;right:16px;bottom:80px;width:${d.w};height:${d.h};z-index:2147483000;background:rgba(12,14,20,.94);border:1px solid rgba(120,200,120,.45);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
+        win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
         win.innerHTML =
             '<div class="dc-head" style="display:flex;align-items:center;gap:6px;padding:8px 12px;background:rgba(0,0,0,.45);cursor:move;user-select:none;flex-shrink:0;">' +
             '<b style="color:#7ee787;font-size:13px;">🖥 ST 服务器日志</b>' +
@@ -173,6 +175,19 @@ function buildConsoleWindow() {
             '<pre class="dc-body" style="margin:0;padding:10px 12px;flex:1;overflow:auto;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>';
         document.body.appendChild(win);
         consoleWin = win;   // ★ 关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
+        // 优先非模态 show()（进 top layer 但不挡页面），不支持则退回 showModal()
+        try {
+            if (typeof win.show === 'function') win.show();
+            else if (typeof win.showModal === 'function') win.showModal();
+        } catch (_) {
+            try { win.showModal(); } catch (__) {}
+        }
+        win.style.display = 'flex';
+        win.addEventListener('close', () => {
+            clearInterval(consoleTimer); consoleTimer = null;
+            consoleWin = null;
+            try { win.remove(); } catch (_) {}
+        });
         if (isMob) {
             win.style.left = '0'; win.style.right = '0';
             win.style.bottom = '0'; win.style.top = 'auto';
@@ -212,7 +227,9 @@ function buildConsoleWindow() {
         win.querySelector('.dc-pip').onclick = (e) => togglePip(e.target);
         win.querySelector('.dc-close').onclick = () => {
             clearInterval(consoleTimer); consoleTimer = null;
-            win.remove(); consoleWin = null;
+            consoleWin = null;
+            try { if (typeof win.close === 'function') win.close(); } catch (_) {}
+            try { win.remove(); } catch (_) {}
         };
         win.querySelector('.dc-pause').onclick = (e) => {
             consolePaused = !consolePaused;
@@ -665,6 +682,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.8.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -731,8 +749,8 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.7.0 已启动（全局兜底点击+画中画竖屏+最新日志贴底）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.7.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.8.0 已启动（日志窗口改用 dialog top layer，彻底解决看不见）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.8.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
