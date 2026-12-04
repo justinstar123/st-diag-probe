@@ -11,7 +11,7 @@
  *    b. 画中画不可用时退回静音音频保活
  */
 import { extension_settings, getContext } from '../../../extensions.js';
-import { saveSettingsDebounced } from '../../../../script.js';
+import { saveSettingsDebounced, getRequestHeaders } from '../../../../script.js';
 
 const MODULE = 'diag-probe';
 const LS_KEY = 'diag_probe_log';
@@ -57,12 +57,17 @@ function lsRead() {
 function lsWrite(list) {
     try { localStorage.setItem(LS_KEY, JSON.stringify(list.slice(-LS_MAX))); } catch (_) {}
 }
+// 带上酒馆的 CSRF 令牌，否则 POST 会被 403（页面通行证过期时尤其明显）
+function postHeaders() {
+    try { return Object.assign({}, getRequestHeaders(), { 'Content-Type': 'application/json' }); }
+    catch (_) { return { 'Content-Type': 'application/json' }; }
+}
 // ---------- 独立直发上报（不依赖 serverMode，出错必达服务器） ----------
 function directReport(entry) {
     try {
         window.fetch(`/api/plugins/diag/report?key=${KEY}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json'},
+            headers: postHeaders(),
             body: JSON.stringify({ items: [entry] }),
         }).catch(() => {});
     } catch (_) {}
@@ -101,7 +106,7 @@ function flushServer() {
     try {
         window.fetch(`/api/plugins/diag/report?key=${KEY}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json'},
+            headers: postHeaders(),
             body: JSON.stringify({ items: batch }),
         }).then(res => {
             if (!res.ok) pending.unshift(...batch);
@@ -911,7 +916,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.9</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.0</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -985,7 +990,7 @@ function buildSettingsPanel() {
             bks.textContent = '保存中…';
             window.fetch(`/api/plugins/diag/bark?key=${KEY}`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json'},
+                headers: postHeaders(),
                 body: JSON.stringify({ url: bk.value.trim(), test: true }),
             }).then(r => r.json()).then(j => {
                 if (j.base) bk.value = j.base;
@@ -1040,7 +1045,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.9 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.0 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
