@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.11.2
+ * [diag-probe] 诊断探针 - 前端 v1.11.3
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -614,25 +614,35 @@ function startPip(btn) {
     try { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (_) {}
     const p = pipVideo.play();
     if (p && p.catch) p.catch(() => {});
-    const go = () => {
-        if (typeof pipVideo.requestPictureInPicture === 'function') {
-            pipVideo.requestPictureInPicture().then(() => {
-                isPipActive = true;
-                if (btn) btn.textContent = '📱 后台保活:开';
-                push({ t: now(), kind: 'info', note: '画中画保活开启' });
-            }).catch(() => {
-                toggleKeepalive(btn);
-                push({ t: now(), kind: 'info', note: '画中画请求被拒，切换静音音频保活' });
-            });
-        } else if (typeof pipVideo.webkitSetPresentationMode === 'function') {
+    // 让系统把它当成"正在播放的媒体"，锁屏/控制中心也能看到
+    try {
+        if ('mediaSession' in navigator) {
+            navigator.mediaSession.metadata = new MediaMetadata({ title: 'ST 服务器日志', artist: '诊断探针', album: 'diag-probe' });
+            navigator.mediaSession.playbackState = 'playing';
+        }
+    } catch (_) {}
+    // iOS Safari：优先 webkitSetPresentationMode（Safari 专有 API，手势内调用最可靠）
+    if (typeof pipVideo.webkitSetPresentationMode === 'function') {
+        try {
             pipVideo.webkitSetPresentationMode('picture-in-picture');
             isPipActive = true;
             if (btn) btn.textContent = '📱 后台保活:开';
-        } else {
+            push({ t: now(), kind: 'info', note: '画中画开启(webkitSetPresentationMode)' });
+            return;
+        } catch (_) {}
+    }
+    if (typeof pipVideo.requestPictureInPicture === 'function') {
+        pipVideo.requestPictureInPicture().then(() => {
+            isPipActive = true;
+            if (btn) btn.textContent = '📱 后台保活:开';
+            push({ t: now(), kind: 'info', note: '画中画开启(requestPictureInPicture)' });
+        }).catch(() => {
             toggleKeepalive(btn);
-        }
-    };
-    go();
+            push({ t: now(), kind: 'info', note: '画中画请求被拒，切换静音音频保活' });
+        });
+    } else {
+        toggleKeepalive(btn);
+    }
 }
 function stopPip(btn) {
     try { if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {}); } catch (_) {}
@@ -854,7 +864,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.11.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.11.3</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -955,8 +965,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.2 已启动（开窗即进画中画，滑后台保持）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.3 已启动（iOS 优先 webkitSetPresentationMode + MediaSession）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.3 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
