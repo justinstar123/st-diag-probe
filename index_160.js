@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.6.5
+ * [diag-probe] 诊断探针 - 前端 v1.7.0
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 150, winSize: 'm', winOrient: 'v' };
+const defaults = { refreshMs: 2500, consoleLines: 150, winSize: 'm', winOrient: 'v', pipOrient: 'v' };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -166,6 +166,7 @@ function buildConsoleWindow() {
             '<span style="flex:1"></span>' +
             '<button class="dc-size" title="切换尺寸(小/中/大)" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">大小:' + (cfg().winSize === 's' ? '小' : cfg().winSize === 'l' ? '大' : '中') + '</button>' +
             '<button class="dc-orient" title="横屏/竖屏切换" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">' + (cfg().winOrient === 'v' ? '📱竖' : '🖥横') + '</button>' +
+            '<button class="dc-pip" title="开启画中画（滑后台可看到日志）" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">📱画中画</button>' +
             '<button class="dc-pause" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">暂停</button>' +
             '<button class="dc-close" style="background:none;border:1px solid #556;color:#f99;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">✕</button>' +
             '</div>' +
@@ -208,6 +209,7 @@ function buildConsoleWindow() {
         };
         win.querySelector('.dc-size').onclick = cycleSize;
         win.querySelector('.dc-orient').onclick = toggleOrient;
+        win.querySelector('.dc-pip').onclick = (e) => togglePip(e.target);
         win.querySelector('.dc-close').onclick = () => {
             clearInterval(consoleTimer); consoleTimer = null;
             win.remove(); consoleWin = null;
@@ -309,7 +311,9 @@ function showErrorCard(msg) {
 function ensurePipMedia() {
     if (pipCanvas && pipVideo) return;
     pipCanvas = document.createElement('canvas');
-    pipCanvas.width = 480; pipCanvas.height = 270;
+    const pipV = (cfg().pipOrient !== 'h');
+    pipCanvas.width = pipV ? 360 : 640;
+    pipCanvas.height = pipV ? 640 : 360;
     pipCtx = pipCanvas.getContext('2d');
     pipVideo = document.createElement('video');
     pipVideo.muted = false;
@@ -356,18 +360,56 @@ function wrapLines(ctx, text, x, y, maxW, lineH, maxLines) {
 function drawPipCanvas() {
     if (!pipCtx) return;
     const w = pipCanvas.width, h = pipCanvas.height;
+    const vertical = h >= w;
     pipCtx.fillStyle = '#0a0e14';
     pipCtx.fillRect(0, 0, w, h);
+    // 顶部标题
     pipCtx.fillStyle = '#7ee787';
-    pipCtx.font = 'bold 20px monospace';
-    pipCtx.fillText('🖥 ST 服务器日志', 16, 30);
+    pipCtx.font = 'bold ' + (vertical ? 18 : 16) + 'px monospace';
+    pipCtx.fillText('🖥 ST 后台日志', 14, 28);
+    // LIVE 闪烁点
+    if (Math.floor(Date.now() / 600) % 2 === 0) {
+        pipCtx.fillStyle = '#3fb950';
+        pipCtx.beginPath();
+        pipCtx.arc(w - 22, 22, 6, 0, Math.PI * 2);
+        pipCtx.fill();
+    }
+    pipCtx.strokeStyle = 'rgba(126,231,135,.35)';
+    pipCtx.lineWidth = 1;
+    pipCtx.beginPath(); pipCtx.moveTo(12, 40); pipCtx.lineTo(w - 12, 40); pipCtx.stroke();
     pipCtx.fillStyle = '#8b949e';
+    pipCtx.font = '11px monospace';
+    pipCtx.fillText('更新于 ' + now(), 14, 56);
+
+    // 正文：最新内容永远贴底显示（按行拆分后再折行，避免长行错位）
+    const top = 66, bottom = h - 30;
+    const lineH = vertical ? 17 : 16;
+    const maxLines = Math.max(3, Math.floor((bottom - top) / lineH));
     pipCtx.font = '12px monospace';
-    pipCtx.fillText(now(), 16, 52);
+    const srcLines = String(pipLatestText || '').slice(-6000).split('\n');
+    let all = [];
+    for (const s of srcLines) {
+        const wl = wrapLines(pipCtx, s, 14, top, w - 28, lineH, 400);
+        if (!wl.length) all.push('');
+        else all.push(...wl);
+    }
+    if (all.length > maxLines) all = all.slice(-maxLines);
     pipCtx.fillStyle = '#c9d1d9';
-    pipCtx.font = '13px monospace';
-    const lines = wrapLines(pipCtx, pipLatestText, 16, 70, w - 32, 18, 11);
-    lines.forEach((l, i) => pipCtx.fillText(l, 16, 70 + i * 18));
+    all.forEach((l, i) => pipCtx.fillText(l, 14, top + (i + 1) * lineH - 4));
+
+    // 底部状态条
+    pipCtx.fillStyle = 'rgba(0,0,0,.5)';
+    pipCtx.fillRect(0, h - 26, w, 26);
+    pipCtx.fillStyle = '#7ee787';
+    pipCtx.font = '11px monospace';
+    pipCtx.fillText(isPipActive ? '画中画运行中 · 3 秒刷新' : '画中画未激活', 14, h - 8);
+}
+function applyPipDims() {
+    if (!pipCanvas) return;
+    const v = (cfg().pipOrient !== 'h');
+    pipCanvas.width = v ? 360 : 640;
+    pipCanvas.height = v ? 640 : 360;
+    drawPipCanvas();
 }
 function updatePipText() {
     try {
@@ -422,6 +464,14 @@ function stopPip(btn) {
 function togglePip(btn) {
     if (isPipActive) { stopPip(btn); return; }
     startPip(btn);
+}
+// 彻底重建画中画管线（切换横竖屏时用，保证画布尺寸真正生效）
+function resetPipMedia() {
+    try { if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {}); } catch (_) {}
+    try { if (pipStream) pipStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    try { if (pipVideo) { pipVideo.pause(); pipVideo.srcObject = null; pipVideo.remove(); } } catch (_) {}
+    pipCanvas = null; pipCtx = null; pipVideo = null; pipStream = null;
+    isPipActive = false;
 }
 // Safari 滑到后台时自动请求画中画（双保险之一）
 document.addEventListener('visibilitychange', () => {
@@ -485,6 +535,40 @@ function makeSilentWavUrl(seconds) {
 const ORB_W = 42, ORB_H = 56, SNAP = 24;
 const orbState = { dock: 'right', y: Math.round(window.innerHeight * 0.45) };
 let orbEl = null;
+let orbLastAct = 0;
+let orbDragGuardUntil = 0;
+let orbDragging = false;
+// 悬浮球命中检测 + 统一点击入口（document 级兜底，任何东西盖住/拦截都还能触发）
+function orbRectHit(x, y) {
+    if (!orbEl || !document.body.contains(orbEl)) return false;
+    const r = orbEl.getBoundingClientRect();
+    return x >= r.left - 14 && x <= r.right + 14 && y >= r.top - 14 && y <= r.bottom + 14;
+}
+function orbTap(src) {
+    const t = Date.now();
+    if (orbDragging) return;                 // 正在拖动，不上当
+    if (t < orbDragGuardUntil) return;       // 刚拖完，忽略这次
+    if (t - orbLastAct < 400) return;        // 多通道防重
+    orbLastAct = t;
+    try { push({ t: now(), kind: 'info', note: 'orb-tap:' + src }); } catch (_) {}
+    onClickOrb();
+}
+function tapOnOwnPanel(x, y) {
+    try {
+        const el = document.elementFromPoint(x, y);
+        return !!(el && el.closest && el.closest('#diag-console-win, #diag-error-card, #diag-settings-block, #diag-toast'));
+    } catch (_) { return false; }
+}
+document.addEventListener('pointerup', (e) => {
+    if (tapOnOwnPanel(e.clientX, e.clientY)) return;
+    if (orbRectHit(e.clientX, e.clientY)) orbTap('doc-pointerup');
+}, true);
+document.addEventListener('touchend', (e) => {
+    const tp = e.changedTouches && e.changedTouches[0];
+    if (!tp) return;
+    if (tapOnOwnPanel(tp.clientX, tp.clientY)) return;
+    if (orbRectHit(tp.clientX, tp.clientY)) orbTap('doc-touchend');
+}, true);
 function applyOrbPos() {
     if (!orbEl) return;
     orbEl.style.top = orbState.y + 'px';
@@ -501,12 +585,12 @@ function buildOrb() {
     orbEl.id = 'diag-orb';
     orbEl.textContent = '🖥';
     orbEl.title = 'ST 诊断探针：点击打开日志窗口（可拖动/贴边吸附）';
-    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(20,40,20,.9);color:#7ee787;cursor:grab;touch-action:none;user-select:none;border:2px solid rgba(120,200,120,.7);border-radius:10px 0 0 10px;font-size:19px;filter:drop-shadow(0 6px 14px rgba(0,0,0,.3));';
+    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(20,40,20,.9);color:#7ee787;cursor:pointer;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;border:2px solid rgba(120,200,120,.7);border-radius:10px 0 0 10px;font-size:19px;filter:drop-shadow(0 6px 14px rgba(0,0,0,.3));';
     applyOrbPos();
     document.body.appendChild(orbEl);
     let activePointer = null, dragging = false, moved = 0, justDragged = false, start = { x: 0, y: 0 };
     orbEl.addEventListener('pointerdown', (e) => {
-        activePointer = e.pointerId; dragging = false; moved = 0;
+        activePointer = e.pointerId; dragging = false; moved = 0; orbDragging = false;
         start = { x: e.clientX, y: e.clientY };
         orbEl.style.opacity = '1'; orbEl.style.transition = 'none';
         try { orbEl.setPointerCapture(e.pointerId); } catch (_) {}
@@ -514,7 +598,7 @@ function buildOrb() {
     orbEl.addEventListener('pointermove', (e) => {
         if (e.pointerId !== activePointer) return;
         const dx = e.clientX - start.x, dy = e.clientY - start.y;
-        if (!dragging && Math.abs(dx) + Math.abs(dy) > 6) dragging = true;
+        if (!dragging && Math.abs(dx) + Math.abs(dy) > 6) { dragging = true; orbDragging = true; }
         if (!dragging) return;
         moved = Math.abs(dx) + Math.abs(dy);
         orbEl.style.transition = 'none';
@@ -532,6 +616,8 @@ function buildOrb() {
             return; // 点击统一交给 click 事件处理（iOS Safari 对 click 更可靠）
         }
         justDragged = true;
+        orbDragGuardUntil = Date.now() + 350;
+        orbDragging = false;
         const left = parseFloat(orbEl.style.left) || 0;
         const right = window.innerWidth - (left + ORB_W);
         if (left <= SNAP) orbState.dock = 'left';
@@ -542,23 +628,12 @@ function buildOrb() {
     }
     orbEl.addEventListener('pointerup', onUp);
     orbEl.addEventListener('pointercancel', onUp);
-    // 点击入口：click + touchend 双通道，400ms 防重（哪条先到用哪条，iOS 上更稳）
-    let lastAct = 0;
-    const triggerOpen = () => {
-        if (justDragged) { justDragged = false; return; }
-        const nowMs = Date.now();
-        if (nowMs - lastAct < 400) return;
-        lastAct = nowMs;
-        onClickOrb();
-    };
+    // 点击入口（局部 + 全局兜底，统一走 orbTap 防重）
     orbEl.addEventListener('click', (e) => {
         e.preventDefault(); e.stopPropagation();
-        triggerOpen();
+        orbTap('orb-click');
     });
-    orbEl.addEventListener('touchend', (e) => {
-        try { e.preventDefault(); } catch (_) {}
-        triggerOpen();
-    }, { passive: false });
+    orbEl.addEventListener('touchend', () => orbTap('orb-touchend'), { passive: true });
     window.addEventListener('resize', () => { if (orbEl) applyOrbPos(); });
 }
 
@@ -595,6 +670,7 @@ function buildSettingsPanel() {
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
             '<button id="diag_set_open" class="menu_button">🖥 打开日志窗口</button>' +
             '<button id="diag_set_pip" class="menu_button">📱 后台保活(画中画):关</button>' +
+            '<button id="diag_set_piporient" class="menu_button">📐 画中画方向:竖</button>' +
             '<button id="diag_set_export" class="menu_button">💾 导出日志</button>' +
             '<button id="diag_set_clear" class="menu_button">🗑 清空日志</button>' +
             '</div>' +
@@ -609,6 +685,22 @@ function buildSettingsPanel() {
         ln.addEventListener('change', () => { c.consoleLines = Math.max(50, Number(ln.value) || 150); save(); });
         block.querySelector('#diag_set_open').onclick = () => toggleConsoleWindow();
         block.querySelector('#diag_set_pip').onclick = (e) => togglePip(e.target);
+        const po = block.querySelector('#diag_set_piporient');
+        po.textContent = '📐 画中画方向:' + (c.pipOrient === 'h' ? '横' : '竖');
+        po.onclick = () => {
+            const cc = cfg();
+            const wasActive = isPipActive;
+            cc.pipOrient = cc.pipOrient === 'v' ? 'h' : 'v';
+            save();
+            po.textContent = '📐 画中画方向:' + (cc.pipOrient === 'h' ? '横' : '竖');
+            // 重建管线，保证新的横/竖尺寸真正生效
+            stopPip(block.querySelector('#diag_set_pip'));
+            resetPipMedia();
+            ensurePipMedia();
+            applyPipDims();
+            if (wasActive) setTimeout(() => startPip(block.querySelector('#diag_set_pip')), 250);
+            push({ t: now(), kind: 'info', note: '画中画方向切换为 ' + (cc.pipOrient === 'h' ? '横屏' : '竖屏') });
+        };
         block.querySelector('#diag_set_export').onclick = () => {
             const list = lsRead();
             const lines = list.map(o => JSON.stringify(o)).join('\n');
@@ -639,8 +731,8 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.5 已启动（点击双通道+失效引用自愈+点击留痕）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.6.5 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.7.0 已启动（全局兜底点击+画中画竖屏+最新日志贴底）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.7.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
