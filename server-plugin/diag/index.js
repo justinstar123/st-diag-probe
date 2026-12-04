@@ -158,7 +158,8 @@ async function init(router) {
     router.get('/bark', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
         const c = readBark();
-        res.json({ configured: !!String(c.url || '').trim() });
+        const url = String(c.url || '').trim();
+        res.json({ configured: !!url, url });   // 回传地址，前端自动回填，不用每次重填
     });
     router.post('/bark', json, async (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
@@ -211,7 +212,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.6.2 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针后端 v1.6.3 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
