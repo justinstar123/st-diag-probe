@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.11.4
+ * [diag-probe] 诊断探针 - 前端 v1.12.0
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: true };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -426,10 +426,9 @@ function toggleConsoleWindow() {
         showErrorCard('日志窗口创建失败，请截图下方内容反馈：' + (window.__diagLastErr || '未知错误'));
         return;
     }
-    // iOS 不允许"无手势自动进画中画"，所以借开窗这一次点击立刻进 PiP；
-    // 之后你滑出 Safari，画中画会一直保留
+    // 画中画时机：默认"滑出时才出现"；想开窗即出现可切到"打开时"
     try {
-        if (cfg().autoPip !== false) {
+        if (cfg().autoPip === true) {
             startPip(document.querySelector('#diag_set_pip'));
         }
     } catch (_) {}
@@ -855,7 +854,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.11.4</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.12.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -898,11 +897,11 @@ function buildSettingsPanel() {
         const wsbText = () => '📐 窗口大小:' + (cfg().winSize === 's' ? '小' : cfg().winSize === 'l' ? '大' : '中');
         wsb.textContent = wsbText();
         const ap = block.querySelector('#diag_set_autopip');
-        const apText = () => '🖼 开窗即画中画:' + (cfg().autoPip === false ? '关' : '开');
+        const apText = () => '🖼 画中画时机:' + (cfg().autoPip === true ? '打开时' : '滑出时');
         ap.textContent = apText();
         ap.onclick = () => {
             const c3 = cfg();
-            c3.autoPip = c3.autoPip === false;   // 切换
+            c3.autoPip = c3.autoPip === false;   // 滑出时 <-> 打开时
             save();
             ap.textContent = apText();
         };
@@ -956,8 +955,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.4 已启动（纯画面静音 PiP，参照 Mini-Loader）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.4 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.12.0 已启动（画中画默认只在滑出时出现）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.12.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
