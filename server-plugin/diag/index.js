@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag] 诊断探针 - 后端接收器 v1.3.0
+ * [diag] 诊断探针 - 后端接收器 v1.6.0
  * 端点（均需 ?key= 访问密钥，默认 diag6666）：
  *   POST /report                    前端批量上报
  *   GET  /log?limit=100             最近动作记录（纯文本）
@@ -92,6 +92,32 @@ function readLast(n) {
 
 function checkKey(req) { return req.query.key === KEY; }
 
+// ---- Bark 推送：AI 回复完成时给手机发通知 ----
+const BARK_PATH = path.join(__dirname, 'bark.json');
+let lastBarkAt = 0;
+function readBark() {
+    try { return JSON.parse(fs.readFileSync(BARK_PATH, 'utf8')) || {}; } catch (_) { return {}; }
+}
+function saveBark(o) {
+    try { fs.writeFileSync(BARK_PATH, JSON.stringify(o, null, 2)); } catch (_) {}
+}
+function sendBark(title, body, force) {
+    const conf = readBark();
+    const base = String(conf.url || '').trim().replace(/\/+$/, '');
+    if (!base) return;
+    const t = Date.now();
+    if (!force && t - lastBarkAt < 4000) return;   // 4 秒内只发一条，防重复
+    lastBarkAt = t;
+    const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) +
+        '?group=st&sound=minuet&icon=' + encodeURIComponent('https://api.day.app/static/icon.png');
+    try {
+        const lib = url.indexOf('https:') === 0 ? https : require('http');
+        const req = lib.get(url, { timeout: 8000 }, r => { r.resume(); });
+        req.on('error', () => {});
+        req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
+    } catch (_) {}
+}
+
 async function init(router) {
     const json = express.json({ limit: '2mb' });
     selfUpdate(); // 启动时后台检查更新（不阻塞）
@@ -99,8 +125,31 @@ async function init(router) {
     router.post('/report', json, (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
         const items = Array.isArray(req.body && req.body.items) ? req.body.items : [];
-        for (const it of items) if (it && typeof it === 'object') appendLine(it);
+        for (const it of items) {
+            if (!it || typeof it !== 'object') continue;
+            appendLine(it);
+            // AI 回复生成完成 → 手机 Bark 推送
+            if (it.kind === 'event' && it.event === 'GENERATION_ENDED') {
+                sendBark('✅ ST 回复好了', '酒馆的回复已生成完成，去看看吧');
+            }
+        }
         res.json({ ok: true, logged: items.length });
+    });
+
+    // Bark 推送配置：GET 查状态，POST 保存（可带 test 立即发一条测试）
+    router.get('/bark', (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const c = readBark();
+        res.json({ configured: !!String(c.url || '').trim() });
+    });
+    router.post('/bark', json, (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const url = String((req.body && req.body.url) || '').trim();
+        saveBark({ url });
+        if (req.body && req.body.test && url) {
+            sendBark('✅ Bark 已接通', '以后 AI 回复完成会推送到这里', true);
+        }
+        res.json({ ok: true, configured: !!url });
     });
 
     router.get('/log', (req, res) => {
@@ -142,7 +191,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.4.0 已加载（带自更新引擎）。端点: /log /console /status (需 ?key=)');
+    console.log('[diag] 诊断探针后端 v1.6.0 已加载（自更新 + Bark 推送）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 

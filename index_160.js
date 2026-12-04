@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.12.1
+ * [diag-probe] 诊断探针 - 前端 v1.13.0
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -884,7 +884,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.12.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.13.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -896,6 +896,11 @@ function buildSettingsPanel() {
             '<button id="diag_set_export" class="menu_button">💾 导出日志</button>' +
             '<button id="diag_set_clear" class="menu_button">🗑 清空日志</button>' +
             '</div>' +
+            '<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center;">' +
+            '<input id="diag_set_bark" type="text" placeholder="Bark 推送地址：https://api.day.app/你的KEY" style="flex:1;min-width:200px;padding:4px 6px;border-radius:6px;border:1px solid #555;background:#1b1c20;color:#ddd;font-size:12px;">' +
+            '<button id="diag_set_bark_save" class="menu_button">保存并测试</button>' +
+            '</div>' +
+            '<div class="diag-note" id="diag_set_bark_state">Bark：检测中…</div>' +
             '<div class="diag-note" style="margin-top:6px;">服务端状态：<span id="diag_set_server">检测中…</span></div>' +
             '</div></div>';
         host.appendChild(block);
@@ -934,6 +939,28 @@ function buildSettingsPanel() {
             c3.autoPip = c3.autoPip === false;   // 滑出时 <-> 打开时
             save();
             ap.textContent = apText();
+        };
+        // Bark 推送配置（回复完成 → 手机通知）
+        const bk = block.querySelector('#diag_set_bark');
+        const bks = block.querySelector('#diag_set_bark_state');
+        const bkSave = block.querySelector('#diag_set_bark_save');
+        const refreshBark = () => {
+            window.fetch(`/api/plugins/diag/bark?key=${KEY}`)
+                .then(r => r.json())
+                .then(j => { bks.textContent = 'Bark：' + (j.configured ? '✅ 已配置（回复完成会推送）' : '未配置'); })
+                .catch(() => { bks.textContent = 'Bark：读取失败（后端插件未安装或未重启）'; });
+        };
+        refreshBark();
+        bkSave.onclick = () => {
+            const url = bk.value.trim();
+            bks.textContent = 'Bark：保存中…';
+            window.fetch(`/api/plugins/diag/bark?key=${KEY}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url, test: true }),
+            }).then(r => r.json()).then(j => {
+                bks.textContent = j.configured ? 'Bark：✅ 已保存，已发一条测试通知' : 'Bark：已清空';
+            }).catch(() => { bks.textContent = 'Bark：保存失败（后端插件未安装或未重启）'; });
         };
         wsb.onclick = () => {
             const c2 = cfg();
@@ -986,7 +1013,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.12.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.13.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
