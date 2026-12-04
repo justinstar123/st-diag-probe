@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.9.0
+ * [diag-probe] 诊断探针 - 前端 v1.9.1
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0 };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0 };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -166,11 +166,12 @@ function buildConsoleWindow() {
         const bstyle = 'background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;';
         win.innerHTML =
             '<div class="dc-head" style="display:flex;align-items:center;gap:4px;padding:4px 8px;background:rgba(0,0,0,.45);cursor:move;user-select:none;flex-shrink:0;">' +
-            '<b style="color:#7ee787;font-size:11px;white-space:nowrap;flex-shrink:0;">🖥 日志</b>' +
+            '<b style="color:#7ee787;font-size:10px;white-space:nowrap;flex-shrink:0;">' + (window.innerWidth <= 768 ? '🖥' : '🖥 ST 服务器日志') + '</b>' +
             '<span style="flex:1"></span>' +
-            '<button class="dc-close" style="' + bstyle + 'color:#f99;">✕</button>' +
+            '<button class="dc-close" style="' + bstyle + 'color:#f99;padding:1px 5px;font-size:11px;">✕</button>' +
             '</div>' +
-            '<pre class="dc-body" style="margin:0;padding:6px 8px;flex:1;overflow:auto;font-size:10.5px;line-height:1.32;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>';
+            '<pre class="dc-body" style="margin:0;padding:5px 7px;flex:1;overflow:auto;font-size:10.5px;line-height:1.32;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>' +
+            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:26px;height:26px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 45%,rgba(126,231,135,.6) 45%);border-bottom-right-radius:10px;"></div>';
         document.body.appendChild(win);
         consoleWin = win;   // ★ 关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
         // 用 showModal()（iOS Safari 上最可靠的 top layer 方式），失败再退回 show()
@@ -214,19 +215,20 @@ function buildConsoleWindow() {
             const ox = vv ? vv.offsetLeft : 0;
             const oy = vv ? vv.offsetTop : 0;
             if (window.innerWidth <= 768) {
-                // 手机：竖长条悬浮窗（靠右停靠），字号小、行数多
-                const map = { s: [0.58, 0.50], m: [0.72, 0.66], l: [0.90, 0.82] };
+                // 手机：竖长条小窗（靠右停靠）；默认很小，可拖右下角放大
+                const map = { s: [0.22, 0.18], m: [0.36, 0.32], l: [0.58, 0.50] };
                 const mm = map[cfg().winSize] || map.s;
-                let w = Math.round(vw * mm[0]);
-                let h = Math.round(vh * mm[1]);
-                w = Math.min(vw - 12, Math.max(180, w));
-                h = Math.min(vh - 16, Math.max(220, h));
-                win.style.left = Math.round(ox + vw - w - 6) + 'px';
-                win.style.top = Math.round(oy + Math.max(8, vh * 0.10)) + 'px';
+                const cc = cfg();
+                let w = cc.winW > 0 ? cc.winW : Math.round(vw * mm[0]);
+                let h = cc.winH > 0 ? cc.winH : Math.round(vh * mm[1]);
+                w = Math.min(vw - 10, Math.max(88, w));
+                h = Math.min(vh - 14, Math.max(108, h));
+                win.style.left = Math.round(ox + vw - w - 5) + 'px';
+                win.style.top = Math.round(oy + Math.max(8, vh * 0.08)) + 'px';
                 win.style.right = 'auto'; win.style.bottom = 'auto';
                 win.style.width = w + 'px'; win.style.height = h + 'px';
                 win.style.maxHeight = 'none';
-                win.style.borderRadius = '12px';
+                win.style.borderRadius = '10px';
             } else {
                 const d2 = winDims();
                 win.style.left = 'auto'; win.style.top = 'auto';
@@ -239,6 +241,33 @@ function buildConsoleWindow() {
         const onRs = () => { try { if (document.body.contains(win)) applyDims(); } catch (_) {} };
         window.addEventListener('resize', onRs);
         try { if (window.visualViewport) window.visualViewport.addEventListener('resize', onRs); } catch (_) {}
+        // 右下角拖拽调大小（松手记住，下次沿用）
+        const rz = win.querySelector('.dc-resize');
+        let rzStart = null;
+        rz.addEventListener('pointerdown', (e) => {
+            e.preventDefault(); e.stopPropagation();
+            const r = win.getBoundingClientRect();
+            rzStart = { x: e.clientX, y: e.clientY, w: r.width, h: r.height };
+            try { rz.setPointerCapture(e.pointerId); } catch (_) {}
+        });
+        rz.addEventListener('pointermove', (e) => {
+            if (!rzStart) return;
+            const w = Math.max(88, Math.min(window.innerWidth - 10, rzStart.w + (e.clientX - rzStart.x)));
+            const h = Math.max(108, Math.min(window.innerHeight - 14, rzStart.h + (e.clientY - rzStart.y)));
+            win.style.width = Math.round(w) + 'px';
+            win.style.height = Math.round(h) + 'px';
+        });
+        rz.addEventListener('pointerup', () => {
+            if (!rzStart) return;
+            rzStart = null;
+            try {
+                const r = win.getBoundingClientRect();
+                const c = cfg();
+                c.winW = Math.round(r.width); c.winH = Math.round(r.height);
+                save();
+                showToast('已记住这个大小');
+            } catch (_) {}
+        });
         win.querySelector('.dc-close').onclick = () => {
             clearInterval(consoleTimer); consoleTimer = null;
             consoleWin = null; consoleApplyDims = null;
@@ -730,7 +759,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.9.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.9.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -774,6 +803,7 @@ function buildSettingsPanel() {
         wsb.onclick = () => {
             const c2 = cfg();
             c2.winSize = c2.winSize === 's' ? 'm' : c2.winSize === 'm' ? 'l' : 's';
+            c2.winW = 0; c2.winH = 0;
             save();
             wsb.textContent = wsbText();
             try { if (consoleApplyDims) consoleApplyDims(); } catch (_) {}
@@ -808,19 +838,20 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    // 一次性迁移：老用户默认也切到"小窗"，避免继续用旧的大尺寸
+    // 一次性迁移：默认切到"很小的竖窗"，清掉之前记住的自定义尺寸
     try {
         const c0 = cfg();
-        if (!c0.winSizeV2) {
+        if (!c0.winSizeV3) {
             c0.winSize = 's';
             c0.winSizeV2 = true;
+            c0.winSizeV3 = true;
             c0.winW = 0; c0.winH = 0;
             c0.consoleLines = Math.max(200, Number(c0.consoleLines) || 0);
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.9.0 已启动（小竖窗·小字号·仅关闭按钮）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.9.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.9.1 已启动（默认更小·右下角可拖大）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.9.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
