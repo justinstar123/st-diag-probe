@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.14.3
+ * [diag-probe] 诊断探针 - 前端 v1.14.4
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -121,8 +121,7 @@ window.fetch = async function (...args) {
     try {
         const res = await origFetch.apply(this, args);
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
-        // 生成请求成功结束 = 回复完成（比事件更可靠）
-        if (res && res.ok && url.indexOf('/chat-completions/generate') !== -1) notifyDone('generate');
+        // 注意：流式生成时 fetch 在"开始出字"就返回了，不能当作回复完成
         return res;
     } catch (err) {
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: 'NETWORK_ERR', method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
@@ -132,7 +131,7 @@ window.fetch = async function (...args) {
 // 回复完成：画中画亮绿勾 + 通知后端发 Bark
 function notifyDone(src) {
     const t = Date.now();
-    if (t - lastDoneAt < 2500) return;
+    if (t - lastDoneAt < 8000) return;
     lastDoneAt = t;
     pipDoneUntil = t + 20000;
     try { startPipLoops(); } catch (_) {}
@@ -913,7 +912,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">' +
             '<div class="inline-drawer-toggle inline-drawer-header"><b>🖥 诊断探针</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>' +
             '<div class="inline-drawer-content">' +
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.3</b></div>' +
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.4</b></div>' +
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1051,7 +1050,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.3 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.4 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
@@ -1069,6 +1068,16 @@ function boot() {
     detectServer();
     setInterval(() => { if (serverMode !== true) detectServer(); }, 30000);
     setInterval(flushServer, 4000);
+    // 观察"停止生成"按钮：它从有到无 = 这一轮真正生成结束（最可靠的完成信号）
+    let lastStopVisible = false;
+    setInterval(() => {
+        try {
+            const el = document.querySelector('#mes_stop');
+            const vis = !!(el && el.offsetParent !== null);
+            if (vis) lastStopVisible = true;
+            else if (lastStopVisible) { lastStopVisible = false; notifyDone('ui-stop-gone'); }
+        } catch (_) {}
+    }, 700);
 }
 if (document.readyState === 'complete' || document.readyState === 'interactive') {
     setTimeout(boot, 1500);
