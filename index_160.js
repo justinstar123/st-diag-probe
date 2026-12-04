@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.9.3
+ * [diag-probe] 诊断探针 - 前端 v1.10.0
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -264,6 +264,9 @@ function buildConsoleWindow() {
         const closeWin = () => {
             clearInterval(consoleTimer); consoleTimer = null;
             consoleWin = null; consoleApplyDims = null; consoleClose = null;
+            try { stopPipLoops(); } catch (_) {}
+            try { if (document.pictureInPictureElement) document.exitPictureInPicture(); } catch (_) {}
+            try { if (pipVideo) pipVideo.pause(); } catch (_) {}
             try { if (typeof win.close === 'function') win.close(); } catch (_) {}
             try { win.remove(); } catch (_) {}
         };
@@ -289,6 +292,8 @@ function buildConsoleWindow() {
         refresh();
         clearInterval(consoleTimer);
         consoleTimer = setInterval(refresh, Number(cfg().refreshMs) || 2500);
+        // 打开日志窗时顺手"武装"画中画：本次点击是用户手势，正好用来启动视频播放
+        try { armPipForBackground(); } catch (_) {}
         return true;
     } catch (e) {
         const msg = String((e && e.message) || e) + ' | ' + String((e && e.stack) || '').split('\n').slice(0, 2).join(' ');
@@ -504,6 +509,22 @@ function stopPipLoops() {
     if (pipTextTimer) { clearInterval(pipTextTimer); pipTextTimer = null; }
     if (pipDrawTimer) { clearInterval(pipDrawTimer); pipDrawTimer = null; }
 }
+// 打开日志窗时"武装"画中画：借这次点击手势把带音轨的视频流播放起来，
+// 之后 Safari 一滑到后台，系统就会自动把画面接管成画中画
+let pipArmed = false;
+function armPipForBackground() {
+    try {
+        ensurePipMedia();
+        startPipLoops();
+        try { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (_) {}
+        const p = pipVideo.play();
+        if (p && p.catch) p.catch(() => {});
+        if (!pipArmed) {
+            pipArmed = true;
+            push({ t: now(), kind: 'info', note: '画中画已待命：滑出 Safari 自动进入画中画' });
+        }
+    } catch (_) {}
+}
 function startPip(btn) {
     ensurePipMedia();
     startPipLoops();
@@ -552,12 +573,18 @@ function resetPipMedia() {
 // Safari 滑到后台时自动请求画中画（双保险之一）
 document.addEventListener('visibilitychange', () => {
     try {
-        if (document.hidden && pipVideo && !pipVideo.paused && !document.pictureInPictureElement) {
-            if (typeof pipVideo.requestPictureInPicture === 'function') {
-                pipVideo.requestPictureInPicture().catch(() => {});
-            } else if (typeof pipVideo.webkitSetPresentationMode === 'function') {
-                pipVideo.webkitSetPresentationMode('picture-in-picture');
-            }
+        if (!document.hidden) return;
+        if (!pipVideo) return;
+        if (document.pictureInPictureElement) return;
+        try { if (pipVideo.paused) { const p = pipVideo.play(); if (p && p.catch) p.catch(() => {}); } } catch (_) {}
+        // iOS Safari 上 webkitSetPresentationMode 最稳（同步生效），优先用它
+        if (typeof pipVideo.webkitSetPresentationMode === 'function') {
+            pipVideo.webkitSetPresentationMode('picture-in-picture');
+            push({ t: now(), kind: 'info', note: '切到后台 → 自动画中画(webkitSetPresentationMode)' });
+        } else if (typeof pipVideo.requestPictureInPicture === 'function') {
+            pipVideo.requestPictureInPicture().then(() => {
+                push({ t: now(), kind: 'info', note: '切到后台 → 自动画中画(requestPictureInPicture)' });
+            }).catch(() => {});
         }
     } catch (_) {}
 });
@@ -743,7 +770,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.9.3</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.10.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -834,8 +861,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.9.3 已启动（悬浮球缩小·CodeX 六边码图标）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.9.3 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.10.0 已启动（开窗即待命画中画，滑后台自动 PiP）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.10.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
