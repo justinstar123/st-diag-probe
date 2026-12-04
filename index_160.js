@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.14.6
+ * [diag-probe] 诊断探针 - 前端 v1.14.7
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -358,11 +358,13 @@ function buildConsoleWindow() {
         const closeWin = () => {
             clearInterval(consoleTimer); consoleTimer = null;
             consoleWin = null; consoleApplyDims = null; consoleClose = null;
-            try { stopPipLoops(); } catch (_) {}
-            try { if (document.pictureInPictureElement) document.exitPictureInPicture(); } catch (_) {}
-            try { if (pipVideo) pipVideo.pause(); } catch (_) {}
             try { if (typeof win.close === 'function') win.close(); } catch (_) {}
             try { win.remove(); } catch (_) {}
+            // 画中画开关为开：关窗时顺手进入画中画，后台继续看日志；为关则彻底停掉
+            try {
+                if (cfg().pipOn === true) startPip(null);
+                else { stopPipLoops(); if (pipVideo) pipVideo.pause(); }
+            } catch (_) {}
         };
         consoleClose = closeWin;
         // 没有顶栏：双击日志区域 = 关闭（单击/滚动不受影响）
@@ -811,47 +813,6 @@ function applyOrbPos() {
 }
 function orbDockX() { return orbState.dock === 'right' ? window.innerWidth - ORB_W : 0; }
 function onClickOrb() { toggleConsoleWindow(); }
-let wandClickTimer = null;
-// 魔棒菜单里的"日志窗口"入口：单击=开/关并从悬浮球接管，双击=仅关闭（不留悬浮球）
-function buildWandItem() {
-    try {
-        const menu = document.getElementById('extensionsMenu');
-        if (!menu) { setTimeout(buildWandItem, 1500); return; }
-        if (document.getElementById('diag_wand_item')) return;
-        const item = document.createElement('div');
-        item.id = 'diag_wand_item';
-        item.className = 'list-group-item flex-container flexGap5 interactable';
-        item.tabIndex = 0;
-        item.innerHTML = '<div class="fa-solid fa-terminal extensionsMenuExtensionButton"></div><span>日志窗口:开</span>';
-        const label = () => item.querySelector('span');
-        const sync = () => { try { label().textContent = '日志窗口:' + (consoleWin ? '关' : '开'); } catch (_) {} };
-        sync();
-        const closeWinOnly = () => { try { if (consoleWin && consoleClose) consoleClose(); } catch (_) {} };
-        const doSingle = () => {
-            if (consoleWin) {
-                closeWinOnly();
-                const cc = cfg(); cc.showOrb = true; save(); setOrbVisible(true);
-                showToast('日志窗已收起，点右侧小图标可再打开');
-            } else {
-                toggleConsoleWindow();
-            }
-            setTimeout(sync, 100);
-        };
-        const doDouble = () => {
-            closeWinOnly();
-            const cc = cfg(); cc.showOrb = false; save(); setOrbVisible(false);
-            showToast('已关闭日志窗口');
-            setTimeout(sync, 100);
-        };
-        item.addEventListener('click', () => {
-            if (wandClickTimer) { clearTimeout(wandClickTimer); wandClickTimer = null; doDouble(); return; }
-            wandClickTimer = setTimeout(() => { wandClickTimer = null; doSingle(); }, 320);
-        });
-        menu.appendChild(item);
-        setInterval(sync, 1500);
-    } catch (_) {}
-}
-
 function setOrbVisible(v) {
     try {
         if (v && !orbEl) buildOrb();
@@ -953,7 +914,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">' +
             '<div class="inline-drawer-toggle inline-drawer-header"><b>🖥 诊断探针</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>' +
             '<div class="inline-drawer-content">' +
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.6</b></div>' +
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.7</b></div>' +
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1076,7 +1037,6 @@ function boot() {
         injectStyles();
         buildOrb();
         buildSettingsPanel();
-        buildWandItem();
     } catch (e) {
         const msg = String((e && e.message) || e);
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
@@ -1095,7 +1055,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.6 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.7 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
