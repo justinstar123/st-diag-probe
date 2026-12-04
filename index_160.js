@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.12.0
+ * [diag-probe] 诊断探针 - 前端 v1.12.1
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -41,6 +41,7 @@ let pipCanvas = null, pipCtx = null, pipVideo = null, pipStream = null;
 let isPipActive = false;
 let pipLatestText = '(尚未拉取服务器日志)';
 let pipTextTimer = null, pipDrawTimer = null;
+let pipDoneUntil = 0;   // 生成完成后的绿色对勾显示截止时间
 let kaAudio = null;
 let audioCtx = null;
 
@@ -132,6 +133,13 @@ function hookEvents() {
          'GENERATION_STOPPED', 'CHAT_CHANGED', 'SETTINGS_UPDATED'].forEach(name => {
             if (ev[name]) es.on(ev[name], () => push({ t: now(), kind: 'event', event: name }));
         });
+        // 回复完成 → 在画中画画面里亮起绿色对勾（后台也能看到）
+        if (ev.GENERATION_ENDED) {
+            es.on(ev.GENERATION_ENDED, () => {
+                pipDoneUntil = Date.now() + 20000;
+                try { startPipLoops(); } catch (_) {}
+            });
+        }
     } catch (e) {
         push({ t: now(), kind: 'info', note: '事件钩子安装失败(不影响fetch记录): ' + e.message });
     }
@@ -553,6 +561,28 @@ function drawPipCanvas() {
     pipCtx.fillStyle = '#7ee787';
     pipCtx.font = '11px monospace';
     pipCtx.fillText(isPipActive ? '画中画运行中 · 3 秒刷新' : '画中画未激活', 14, h - 8);
+
+    // 回复完成：绿色对勾横幅（显示 20 秒）
+    if (Date.now() < pipDoneUntil) {
+        const bh = 58;
+        const top = h - 26 - bh;
+        const cy = top + bh / 2;
+        pipCtx.fillStyle = 'rgba(12,48,22,.96)';
+        pipCtx.fillRect(0, top, w, bh);
+        pipCtx.strokeStyle = '#3fb950';
+        pipCtx.lineWidth = 5;
+        pipCtx.beginPath();
+        pipCtx.arc(42, cy, 17, 0, Math.PI * 2);
+        pipCtx.stroke();
+        pipCtx.beginPath();
+        pipCtx.moveTo(33, cy);
+        pipCtx.lineTo(40, cy + 7);
+        pipCtx.lineTo(52, cy - 7);
+        pipCtx.stroke();
+        pipCtx.fillStyle = '#7ee787';
+        pipCtx.font = 'bold 17px monospace';
+        pipCtx.fillText('回复好了', 70, cy + 6);
+    }
 }
 function applyPipDims() {
     if (!pipCanvas) return;
@@ -854,7 +884,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.12.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.12.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -955,8 +985,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.12.0 已启动（画中画默认只在滑出时出现）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.12.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.12.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
