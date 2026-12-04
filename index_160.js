@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console' };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -49,6 +49,7 @@ let audioCtx = null;
 
 const now = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 const consoleUrl = () => `/api/plugins/diag/console?lines=${cfg().consoleLines}&key=${KEY}`;
+const eventLogUrl = () => `/api/plugins/diag/log?limit=${Math.min(500, cfg().consoleLines)}&key=${KEY}`;
 
 // ---------- 本地持久化 ----------
 function lsRead() {
@@ -203,6 +204,10 @@ function buildConsoleWindow() {
             '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:flex-start;justify-content:flex-start;padding:3px;box-sizing:border-box;cursor:move;touch-action:none;z-index:3;">'+
             '<span style="width:5px;height:5px;border-radius:50%;background:rgba(46,104,60,.95);display:block;"></span>'+
             '</div>'+
+            '<div class="dc-tabs" style="display:flex;gap:6px;padding:2px 6px;background:rgba(0,0,0,.35);font-size:9px;flex-shrink:0;z-index:2;">'+
+            '<span class="dc-tab" data-tab="log" style="cursor:pointer;padding:1px 6px;border-radius:4px;">事件</span>'+
+            '<span class="dc-tab" data-tab="console" style="cursor:pointer;padding:1px 6px;border-radius:4px;">控制台</span>'+
+            '</div>'+
             '<div class="dc-bodywrap" style="position:relative;flex:1;overflow:hidden;">'+
             '<pre class="dc-body" style="position:absolute;left:0;top:0;width:182%;height:182%;transform:scale(0.55);transform-origin:0 0;margin:0;padding:2px 3px;overflow:auto;font-size:8px;line-height:1.2;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>'+
             '</div>'+
@@ -248,6 +253,21 @@ function buildConsoleWindow() {
             } catch (_) {}
         }, 120);
         const body = win.querySelector('.dc-body');
+        let winTab = cfg().winTab === 'log' ? 'log' : 'console';
+        const tabEls = Array.from(win.querySelectorAll('.dc-tab'));
+        const paintTabs = () => tabEls.forEach(t => {
+            const on = t.dataset.tab === winTab;
+            t.style.background = on ? 'rgba(46,104,60,.6)' : 'transparent';
+            t.style.color = on ? '#e6edf3' : '#8b949e';
+        });
+        tabEls.forEach(t => t.addEventListener('click', (e) => {
+            e.stopPropagation();
+            winTab = t.dataset.tab;
+            const cc = cfg(); cc.winTab = winTab; save();
+            paintTabs();
+            refresh();
+        }));
+        paintTabs();
         const applyDims = () => {
             const vv = window.visualViewport;
             const vw = Math.round(vv ? vv.width : window.innerWidth);
@@ -377,14 +397,26 @@ function buildConsoleWindow() {
             const tgt = e.target;
             if (tgt && tgt.classList && (tgt.classList.contains('dc-drag') || tgt.classList.contains('dc-resize'))) return;
             if (tgt && tgt.parentElement && tgt.parentElement.classList && tgt.parentElement.classList.contains('dc-resize')) return;
+            if (tgt && tgt.classList && tgt.classList.contains('dc-tab')) return;
             if (Date.now() - lastDragEnd < 450) return;
             closeWin(true);
         });
         async function refresh() {
             if (consolePaused || !document.body.contains(win)) return;
             try {
-                const res = await window.fetch(consoleUrl() + '&t='+ Date.now());
-                const text = await res.text();
+                const url = (winTab === 'log' ? eventLogUrl() : consoleUrl()) + '&t=' + Date.now();
+                const res = await window.fetch(url);
+                let text = await res.text();
+                if (winTab === 'log') {
+                    text = text.trim().split('\n').filter(Boolean).slice(-cfg().consoleLines).map(l => {
+                        try {
+                            const o = JSON.parse(l);
+                            if (o.kind === 'fetch') return o.t + '  ' + o.ms + 'ms  ' + o.status + '  ' + (o.url || '');
+                            if (o.kind === 'event') return o.t + '  [事件] ' + o.event;
+                            return o.t + '  ' + (o.kind || '') + '  ' + (o.note || '');
+                        } catch (_) { return l; }
+                    }).join('\n');
+                }
                 if (!document.body.contains(win)) return;
                 const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
                 body.textContent = text;
@@ -916,7 +948,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.0</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.1</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1045,7 +1077,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.0 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.1 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
