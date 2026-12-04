@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.14.7
+ * [diag-probe] 诊断探针 - 前端 v1.14.8
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -355,28 +355,25 @@ function buildConsoleWindow() {
             const t = e.touches && e.touches[0];
             if (t) dgStartFn(t.clientX, t.clientY, e);
         }, { passive: false });
-        const closeWin = () => {
+        const closeWin = (openPip) => {
             clearInterval(consoleTimer); consoleTimer = null;
             consoleWin = null; consoleApplyDims = null; consoleClose = null;
             try { if (typeof win.close === 'function') win.close(); } catch (_) {}
             try { win.remove(); } catch (_) {}
             // 画中画开关为开：关窗时顺手进入画中画，后台继续看日志；为关则彻底停掉
             try {
-                if (cfg().pipOn === true) startPip(null);
+                if (openPip) startPip(null);
                 else { stopPipLoops(); if (pipVideo) pipVideo.pause(); }
             } catch (_) {}
         };
         consoleClose = closeWin;
-        // 没有顶栏：双击日志区域 = 关闭（单击/滚动不受影响）
-        let lastTap = 0;
+        // 没有顶栏：单击日志区域 = 收起窗口并进入画中画（刚拖过的不算）
         win.addEventListener('click', (e) => {
             const tgt = e.target;
             if (tgt && tgt.classList && (tgt.classList.contains('dc-drag') || tgt.classList.contains('dc-resize'))) return;
             if (tgt && tgt.parentElement && tgt.parentElement.classList && tgt.parentElement.classList.contains('dc-resize')) return;
             if (Date.now() - lastDragEnd < 450) return;
-            const t = Date.now();
-            if (t - lastTap < 350) { lastTap = 0; closeWin(); return; }
-            lastTap = t;
+            closeWin(true);
         });
         async function refresh() {
             if (consolePaused || !document.body.contains(win)) return;
@@ -914,11 +911,10 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">' +
             '<div class="inline-drawer-toggle inline-drawer-header"><b>🖥 诊断探针</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>' +
             '<div class="inline-drawer-content">' +
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.7</b></div>' +
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.8</b></div>' +
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
-            row('画中画时机', '<select id="diag_set_pipwhen" class="diag-sel"><option value="bg">滑出浏览器时</option><option value="open">立即进入</option></select>') +
             row('窗口大小', '<select id="diag_set_winsize" class="diag-sel"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('刷新间隔', '<input id="diag_set_refresh" class="diag-num" type="number" min="1000" max="10000" step="500"><span class="diag-mini">ms</span>') +
             row('日志行数', '<input id="diag_set_lines" class="diag-num" type="number" min="50" max="500" step="50">') +
@@ -955,23 +951,12 @@ function buildSettingsPanel() {
             cc.pipOn = cc.pipOn !== true;
             save();
             try {
-                if (cc.pipOn) {
-                    if (cc.autoPip === true) startPip(pipBtn);
-                    else armPipForBackground();
-                } else {
-                    stopPip(pipBtn);
-                    resetPipMedia();
-                }
+                if (cc.pipOn) startPip(pipBtn);
+                else { stopPip(pipBtn); resetPipMedia(); }
             } catch (_) {}
             setTimeout(syncPip, 500);
         };
 
-        const pw = $('diag_set_pipwhen');
-        pw.value = cfg().autoPip === true ? 'open' : 'bg';
-        pw.onchange = () => {
-            const cc = cfg(); cc.autoPip = pw.value === 'open'; save();
-            try { if (cc.pipOn) { if (cc.autoPip) startPip(pipBtn); else armPipForBackground(); } } catch (_) {}
-        };
         const wsz = $('diag_set_winsize');
         wsz.value = cfg().winSize || 's';
         wsz.onchange = () => {
@@ -1055,7 +1040,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.7 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.8 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
