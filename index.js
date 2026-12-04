@@ -1,13 +1,14 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.5.0
- * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步（带密钥）
- * 2. 🟢 悬浮球：柏宝书 FloatingOrb 同款（top锚定+贴边吸附+拖拽，iOS 已验证可见）
- *    - PC 点击 → 浮动控制台小窗；手机点击 → 新标签页日志
- * 3. 📱 后台保活：ST-Mini-Loader 同款画中画方案
- *    - Canvas 绘制服务器控制台日志 → captureStream → 视频 → requestPictureInPicture
- *    - 画中画窗口 = 系统级小窗，锁屏/切后台存活，且里面实时显示服务器日志
- * 4. 设置面板：注册在扩展列表（刷新间隔/日志行数/保活/导出/清空）
+ * [diag-probe] 诊断探针 - 前端 v1.6.0
+ * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
+ * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
+ * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
+ *    PC 浮动可拖拽；手机为底部弹层。设置持久化。
+ * 4. 📱 iOS 后台保活（双保险）：
+ *    a. Canvas 日志画面 → captureStream + 混入近无声音轨 → 播放中，
+ *       Safari 滑到后台时自动弹画中画（visibilitychange 自动请求 + 非静音音轨触发系统接管）
+ *    b. 画中画不可用时退回静音音频保活
  */
 import { extension_settings, getContext } from '../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../script.js';
@@ -18,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 150 };
+const defaults = { refreshMs: 2500, consoleLines: 150, winSize: 'm', winOrient: 'v' };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -34,6 +35,12 @@ const pending = [];
 let consoleWin = null;
 let consoleTimer = null;
 let consolePaused = false;
+let pipCanvas = null, pipCtx = null, pipVideo = null, pipStream = null;
+let isPipActive = false;
+let pipLatestText = '(尚未拉取服务器日志)';
+let pipTextTimer = null, pipDrawTimer = null;
+let kaAudio = null;
+let audioCtx = null;
 
 const now = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 const consoleUrl = () => `/api/plugins/diag/console?lines=${cfg().consoleLines}&key=${KEY}`;
@@ -117,27 +124,70 @@ function hookEvents() {
     }
 }
 
-// ---------- 📺 PC 控制台小窗 ----------
+// ---------- 窗口尺寸（大中小 × 横竖） ----------
+function winDims() {
+    const isMobile = window.innerWidth <= 768;
+    const c = cfg();
+    if (isMobile) {
+        const v = { s: '40vh', m: '62vh', l: '85vh' };
+        const h = { s: '28vh', m: '42vh', l: '58vh' };
+        return { w: '100vw', h: (c.winOrient === 'h' ? h : v)[c.winSize] };
+    }
+    const base = { s: [420, 320], m: [560, 420], l: [760, 560] };
+    let [w, h] = base[c.winSize] || base.m;
+    if (c.winOrient === 'v') { const t = w; w = h; h = t; }
+    return { w: w + 'px', h: h + 'px' };
+}
+
+// ---------- 🖥 日志窗口 ----------
 function buildConsoleWindow() {
     try {
+        const d = winDims();
         const win = document.createElement('div');
         win.id = 'diag-console-win';
-        win.style.cssText = 'position:fixed;right:20px;bottom:70px;width:560px;height:420px;z-index:9999;background:rgba(10,10,14,.92);color:#0f0;border:1px solid rgba(120,200,120,.5);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.5);font-family:monospace;';
+        win.style.cssText = `position:fixed;right:16px;bottom:80px;width:${d.w};height:${d.h};z-index:2147483000;background:rgba(12,14,20,.94);border:1px solid rgba(120,200,120,.45);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
         win.innerHTML =
-            '<div class="dc-head" style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.5);cursor:move;user-select:none;flex-shrink:0;">' +
-            '<b style="color:#9fd89f;font-size:13px;">🖥 ST 服务器控制台</b>' +
-            '<span class="dc-stat" style="font-size:11px;color:#888;">…</span>' +
+            '<div class="dc-head" style="display:flex;align-items:center;gap:6px;padding:8px 12px;background:rgba(0,0,0,.45);cursor:move;user-select:none;flex-shrink:0;">' +
+            '<b style="color:#7ee787;font-size:13px;">🖥 ST 服务器日志</b>' +
             '<span style="flex:1"></span>' +
+            '<button class="dc-size" title="切换尺寸(小/中/大)" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">大小:' + (cfg().winSize === 's' ? '小' : cfg().winSize === 'l' ? '大' : '中') + '</button>' +
+            '<button class="dc-orient" title="横屏/竖屏切换" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">' + (cfg().winOrient === 'v' ? '📱竖' : '🖥横') + '</button>' +
+            '<button class="dc-pause" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">暂停</button>' +
             '<button class="dc-close" style="background:none;border:1px solid #556;color:#f99;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">✕</button>' +
             '</div>' +
-            '<pre class="dc-body" style="margin:0;padding:8px 10px;flex:1;overflow:auto;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;color:#0f0;"></pre>';
+            '<pre class="dc-body" style="margin:0;padding:10px 12px;flex:1;overflow:auto;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>';
         document.body.appendChild(win);
         const head = win.querySelector('.dc-head');
         const body = win.querySelector('.dc-body');
         const stat = win.querySelector('.dc-stat');
+        const cycleSize = () => {
+            const c = cfg();
+            c.winSize = c.winSize === 's' ? 'm' : c.winSize === 'm' ? 'l' : 's';
+            save();
+            win.querySelector('.dc-size').textContent = '大小:' + (c.winSize === 's' ? '小' : c.winSize === 'l' ? '大' : '中');
+            const d2 = winDims();
+            win.style.width = d2.w; win.style.height = d2.h;
+            if (win.style.right === 'auto') { /* 拖动过则贴回右下 */ }
+            win.style.right = '16px'; win.style.bottom = '80px'; win.style.left = 'auto'; win.style.top = 'auto';
+        };
+        const toggleOrient = () => {
+            const c = cfg();
+            c.winOrient = c.winOrient === 'v' ? 'h' : 'v';
+            save();
+            win.querySelector('.dc-orient').textContent = c.winOrient === 'v' ? '📱竖' : '🖥横';
+            const d2 = winDims();
+            win.style.width = d2.w; win.style.height = d2.h;
+            win.style.right = '16px'; win.style.bottom = '80px'; win.style.left = 'auto'; win.style.top = 'auto';
+        };
+        win.querySelector('.dc-size').onclick = cycleSize;
+        win.querySelector('.dc-orient').onclick = toggleOrient;
         win.querySelector('.dc-close').onclick = () => {
             clearInterval(consoleTimer); consoleTimer = null;
             win.remove(); consoleWin = null;
+        };
+        win.querySelector('.dc-pause').onclick = (e) => {
+            consolePaused = !consolePaused;
+            e.target.textContent = consolePaused ? '继续' : '暂停';
         };
         let drag = null;
         head.addEventListener('pointerdown', (e) => {
@@ -154,7 +204,7 @@ function buildConsoleWindow() {
         });
         head.addEventListener('pointerup', () => { drag = null; });
         async function refresh() {
-            if (!document.body.contains(win)) return;
+            if (consolePaused || !document.body.contains(win)) return;
             try {
                 const res = await window.fetch(consoleUrl() + '&t=' + Date.now());
                 const text = await res.text();
@@ -162,8 +212,7 @@ function buildConsoleWindow() {
                 const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
                 body.textContent = text;
                 if (nearBottom) body.scrollTop = body.scrollHeight;
-                stat.textContent = '更新于 ' + now();
-            } catch (_) { stat.textContent = '拉取失败'; }
+            } catch (_) {}
         }
         refresh();
         clearInterval(consoleTimer);
@@ -175,12 +224,6 @@ function buildConsoleWindow() {
     }
 }
 function toggleConsoleWindow() {
-    const isMobile = window.innerWidth <= 768;
-    if (isMobile) {
-        push({ t: now(), kind: 'info', note: '移动端：以新标签页方式打开控制台日志' });
-        try { window.open(`/api/plugins/diag/console?lines=300&key=${KEY}`, '_blank'); } catch (_) {}
-        return;
-    }
     if (consoleWin) {
         const btn = consoleWin.querySelector('.dc-close');
         if (btn) btn.onclick();
@@ -188,35 +231,44 @@ function toggleConsoleWindow() {
     }
     const ok = buildConsoleWindow();
     if (!ok || !consoleWin || !document.body.contains(consoleWin)) {
-        push({ t: now(), kind: 'error', where: 'toggleConsoleWindow', msg: '浮动窗创建失败，使用新标签页兜底' });
+        push({ t: now(), kind: 'error', where: 'toggleConsoleWindow', msg: '窗口创建失败，使用新标签页兜底' });
         try { window.open(`/api/plugins/diag/console?lines=300&key=${KEY}`, '_blank'); } catch (_) {}
     }
 }
 
-// ---------- 📱 画中画保活（ST-Mini-Loader 同款方案） ----------
-let pipCanvas = null, pipCtx = null, pipVideo = null, pipStream = null;
-let isPipActive = false;
-let pipLatestText = '(尚未拉取服务器日志)';
-let pipTextTimer = null, pipDrawTimer = null;
-
+// ---------- 📱 画中画保活（双保险：音轨自动PiP + visibilitychange请求） ----------
 function ensurePipMedia() {
     if (pipCanvas && pipVideo) return;
     pipCanvas = document.createElement('canvas');
     pipCanvas.width = 480; pipCanvas.height = 270;
     pipCtx = pipCanvas.getContext('2d');
     pipVideo = document.createElement('video');
-    pipVideo.muted = true;
+    pipVideo.muted = false;
+    pipVideo.volume = 0.02;
     pipVideo.autoplay = true;
     pipVideo.playsInline = true;
-    pipVideo.setAttribute('muted', '');
     pipVideo.setAttribute('playsinline', '');
     pipVideo.setAttribute('webkit-playsinline', '');
-    pipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:240px;height:135px;opacity:0.005;pointer-events:none;z-index:-1;';
+    pipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:200px;height:112px;opacity:0.006;pointer-events:none;z-index:2147483000;';
     document.body.appendChild(pipVideo);
     try {
         if (pipCanvas.captureStream) pipStream = pipCanvas.captureStream(15);
         else if (pipCanvas.mozCaptureStream) pipStream = pipCanvas.mozCaptureStream(15);
-        if (pipStream) pipVideo.srcObject = pipStream;
+        if (pipStream) {
+            // 混入近无声音轨：iOS 把带音轨的播放页当媒体页 → 滑到后台自动画中画+保活
+            try {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                gain.gain.value = 0.0015;
+                osc.frequency.value = 60;
+                osc.connect(gain); gain.connect(audioCtx.destination); osc.start();
+                const dst = audioCtx.createMediaStreamDestination();
+                gain.connect(dst);
+                const mixed = new MediaStream([...pipStream.getVideoTracks(), ...dst.stream.getAudioTracks()]);
+                pipVideo.srcObject = mixed;
+            } catch (_) { pipVideo.srcObject = pipStream; }
+        }
     } catch (_) {}
     pipVideo.addEventListener('enterpictureinpicture', () => { isPipActive = true; });
     pipVideo.addEventListener('leavepictureinpicture', () => { isPipActive = false; });
@@ -239,10 +291,10 @@ function drawPipCanvas() {
     pipCtx.fillRect(0, 0, w, h);
     pipCtx.fillStyle = '#7ee787';
     pipCtx.font = 'bold 20px monospace';
-    pipCtx.fillText('🖥 ST 服务器控制台', 16, 30);
+    pipCtx.fillText('🖥 ST 服务器日志', 16, 30);
     pipCtx.fillStyle = '#8b949e';
     pipCtx.font = '12px monospace';
-    pipCtx.fillText(now() + '  内存/状态见酒馆诊断面板', 16, 52);
+    pipCtx.fillText(now(), 16, 52);
     pipCtx.fillStyle = '#c9d1d9';
     pipCtx.font = '13px monospace';
     const lines = wrapLines(pipCtx, pipLatestText, 16, 70, w - 32, 18, 11);
@@ -265,51 +317,65 @@ function stopPipLoops() {
     if (pipTextTimer) { clearInterval(pipTextTimer); pipTextTimer = null; }
     if (pipDrawTimer) { clearInterval(pipDrawTimer); pipDrawTimer = null; }
 }
-function togglePip(btn) {
-    try {
-        if (isPipActive) {
-            if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
-            stopPipLoops();
-            if (btn) btn.textContent = '📱 后台保活:关';
-            return;
-        }
-        ensurePipMedia();
-        startPipLoops();
-        const p = pipVideo.play();
-        if (p && p.catch) p.catch(() => {});
-        const go = () => {
-            if (typeof pipVideo.requestPictureInPicture === 'function') {
-                pipVideo.requestPictureInPicture().then(() => {
-                    isPipActive = true;
-                    if (btn) btn.textContent = '📱 后台保活:开';
-                    push({ t: now(), kind: 'info', note: '画中画保活已开启（画中画窗口显示服务器日志）' });
-                }).catch(() => {
-                    // 画中画不可用 → 静音音频兜底保活
-                    toggleKeepalive(btn);
-                    push({ t: now(), kind: 'info', note: '画中画不可用，切换为静音音频保活' });
-                });
-            } else if (typeof pipVideo.webkitSetPresentationMode === 'function') {
-                pipVideo.webkitSetPresentationMode('picture-in-picture');
+function startPip(btn) {
+    ensurePipMedia();
+    startPipLoops();
+    try { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (_) {}
+    const p = pipVideo.play();
+    if (p && p.catch) p.catch(() => {});
+    const go = () => {
+        if (typeof pipVideo.requestPictureInPicture === 'function') {
+            pipVideo.requestPictureInPicture().then(() => {
                 isPipActive = true;
                 if (btn) btn.textContent = '📱 后台保活:开';
-            } else {
+                push({ t: now(), kind: 'info', note: '画中画保活开启' });
+            }).catch(() => {
                 toggleKeepalive(btn);
-            }
-        };
-        go();
-    } catch (e) {
-        toggleKeepalive(btn);
-    }
+                push({ t: now(), kind: 'info', note: '画中画请求被拒，切换静音音频保活' });
+            });
+        } else if (typeof pipVideo.webkitSetPresentationMode === 'function') {
+            pipVideo.webkitSetPresentationMode('picture-in-picture');
+            isPipActive = true;
+            if (btn) btn.textContent = '📱 后台保活:开';
+        } else {
+            toggleKeepalive(btn);
+        }
+    };
+    go();
 }
+function stopPip(btn) {
+    try { if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {}); } catch (_) {}
+    try { if (pipVideo && pipVideo.webkitSetPresentationMode) pipVideo.webkitSetPresentationMode('inline'); } catch (_) {}
+    stopPipLoops();
+    isPipActive = false;
+    if (btn) btn.textContent = '📱 后台保活:关';
+}
+function togglePip(btn) {
+    if (isPipActive) { stopPip(btn); return; }
+    startPip(btn);
+}
+// Safari 滑到后台时自动请求画中画（双保险之一）
+document.addEventListener('visibilitychange', () => {
+    try {
+        if (document.hidden && pipVideo && !pipVideo.paused && !document.pictureInPictureElement) {
+            if (typeof pipVideo.requestPictureInPicture === 'function') {
+                pipVideo.requestPictureInPicture().catch(() => {});
+            } else if (typeof pipVideo.webkitSetPresentationMode === 'function') {
+                pipVideo.webkitSetPresentationMode('picture-in-picture');
+            }
+        }
+    } catch (_) {}
+});
 
-// ---------- 🔇 静音音频保活（画中画不可用时的兜底） ----------
-let kaAudio = null;
+// ---------- 🔇 静音音频保活（兜底） ----------
+let kaBtnRef = null;
 function toggleKeepalive(btn) {
+    kaBtnRef = btn || kaBtnRef;
     try {
         if (kaAudio) {
             kaAudio.pause(); kaAudio = null;
             if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
-            if (btn) btn.textContent = '🔔 保活:关';
+            if (kaBtnRef) kaBtnRef.textContent = '🔔 保活:关';
             return;
         }
         kaAudio = new Audio(makeSilentWavUrl(3));
@@ -320,7 +386,7 @@ function toggleKeepalive(btn) {
                 navigator.mediaSession.metadata = new MediaMetadata({ title: 'SillyTavern 后台保活', artist: 'diag-probe' });
                 navigator.mediaSession.playbackState = 'playing';
             }
-            if (btn) btn.textContent = '🔔 保活:开';
+            if (kaBtnRef) kaBtnRef.textContent = '🔔 保活:开';
         }).catch(err => alert('保活启动失败（需要点一下屏幕解锁播放）: ' + err.message));
     } catch (err) { alert('保活失败: ' + err.message); }
 }
@@ -346,7 +412,7 @@ function makeSilentWavUrl(seconds) {
     return 'data:audio/wav;base64,' + btoa(bin);
 }
 
-// ---------- 🟢 悬浮球（柏宝书 FloatingOrb 同款：top锚定+贴边吸附） ----------
+// ---------- 🟢 贴边悬浮球（z-index 拉满，双端可见） ----------
 const ORB_W = 42, ORB_H = 56, SNAP = 24;
 const orbState = { dock: 'right', y: Math.round(window.innerHeight * 0.45) };
 let orbEl = null;
@@ -359,30 +425,14 @@ function applyOrbPos() {
     orbEl.style.transform = orbState.dock === 'right' ? 'translateX(6px)' : 'translateX(-6px)';
 }
 function orbDockX() { return orbState.dock === 'right' ? window.innerWidth - ORB_W : 0; }
-function onClickOrb() {
-    const isMobile = window.innerWidth <= 768;
-    if (isMobile) {
-        push({ t: now(), kind: 'info', note: '移动端：以新标签页方式打开控制台日志' });
-        try { window.open(`/api/plugins/diag/console?lines=300&key=${KEY}`, '_blank'); } catch (_) {}
-        return;
-    }
-    if (consoleWin) {
-        const btn = consoleWin.querySelector('.dc-close');
-        if (btn) btn.onclick();
-        return;
-    }
-    const ok = buildConsoleWindow();
-    if (!ok || !consoleWin || !document.body.contains(consoleWin)) {
-        push({ t: now(), kind: 'error', where: 'onClickOrb', msg: '浮动窗创建失败，使用新标签页兜底' });
-        try { window.open(`/api/plugins/diag/console?lines=300&key=${KEY}`, '_blank'); } catch (_) {}
-    }
-}
+function onClickOrb() { toggleConsoleWindow(); }
 function buildOrb() {
     if (orbEl) return;
     orbEl = document.createElement('div');
     orbEl.id = 'diag-orb';
     orbEl.textContent = '🖥';
-    orbEl.title = 'ST 诊断探针：点击打开服务器控制台（可拖动/贴边吸附）';
+    orbEl.title = 'ST 诊断探针：点击打开日志窗口（可拖动/贴边吸附）';
+    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(20,40,20,.9);color:#7ee787;cursor:grab;touch-action:none;user-select:none;border:2px solid rgba(120,200,120,.7);border-radius:10px 0 0 10px;font-size:19px;filter:drop-shadow(0 6px 14px rgba(0,0,0,.3));';
     applyOrbPos();
     document.body.appendChild(orbEl);
     let activePointer = null, dragging = false, moved = 0, start = { x: 0, y: 0 };
@@ -407,7 +457,7 @@ function buildOrb() {
     function onUp(e) {
         if (e.pointerId !== activePointer) return;
         activePointer = null;
-        orbEl.style.transition = ''; orbEl.style.opacity = '0.75';
+        orbEl.style.transition = ''; orbEl.style.opacity = '0.8';
         if (!dragging || moved < 8) {
             orbEl.style.left = 'auto'; applyOrbPos();
             onClickOrb();
@@ -457,7 +507,7 @@ function buildSettingsPanel() {
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
-            '<button id="diag_set_open" class="menu_button">🖥 打开控制台</button>' +
+            '<button id="diag_set_open" class="menu_button">🖥 打开日志窗口</button>' +
             '<button id="diag_set_pip" class="menu_button">📱 后台保活(画中画):关</button>' +
             '<button id="diag_set_export" class="menu_button">💾 导出日志</button>' +
             '<button id="diag_set_clear" class="menu_button">🗑 清空日志</button>' +
@@ -471,7 +521,7 @@ function buildSettingsPanel() {
         ln.value = c.consoleLines;
         rf.addEventListener('change', () => { c.refreshMs = Math.max(1000, Number(rf.value) || 2500); save(); });
         ln.addEventListener('change', () => { c.consoleLines = Math.max(50, Number(ln.value) || 150); save(); });
-        block.querySelector('#diag_set_open').onclick = () => onClickOrb();
+        block.querySelector('#diag_set_open').onclick = () => toggleConsoleWindow();
         block.querySelector('#diag_set_pip').onclick = (e) => togglePip(e.target);
         block.querySelector('#diag_set_export').onclick = () => {
             const list = lsRead();
@@ -497,7 +547,7 @@ function boot() {
     injectStyles();
     buildOrb();
     buildSettingsPanel();
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.5.0 已启动（悬浮球+画中画保活+设置面板）' });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.0 已启动（日志窗口大中小/横竖+音轨自动PiP+贴边球z-index拉满）' });
     hookEvents();
     detectServer();
 }
