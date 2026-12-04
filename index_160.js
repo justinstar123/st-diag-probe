@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.6.0
+ * [diag-probe] 诊断探针 - 前端 v1.6.4
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -154,6 +154,9 @@ function winDims() {
 function buildConsoleWindow() {
     try {
         const d = winDims();
+        const isMob = window.innerWidth <= 768;
+        const stale = document.getElementById('diag-console-win');
+        if (stale) stale.remove();
         const win = document.createElement('div');
         win.id = 'diag-console-win';
         win.style.cssText = `position:fixed;right:16px;bottom:80px;width:${d.w};height:${d.h};z-index:2147483000;background:rgba(12,14,20,.94);border:1px solid rgba(120,200,120,.45);border-radius:14px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
@@ -168,27 +171,40 @@ function buildConsoleWindow() {
             '</div>' +
             '<pre class="dc-body" style="margin:0;padding:10px 12px;flex:1;overflow:auto;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>';
         document.body.appendChild(win);
+        consoleWin = win;   // ★ 关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
+        if (isMob) {
+            win.style.left = '0'; win.style.right = '0';
+            win.style.bottom = '0'; win.style.top = 'auto';
+            win.style.width = 'auto';
+        }
         const head = win.querySelector('.dc-head');
         const body = win.querySelector('.dc-body');
         const stat = win.querySelector('.dc-stat');
+        const applyDims = () => {
+            const d2 = winDims();
+            if (window.innerWidth <= 768) {
+                win.style.left = '0'; win.style.right = '0';
+                win.style.bottom = '0'; win.style.top = 'auto';
+                win.style.width = 'auto'; win.style.height = d2.h;
+            } else {
+                win.style.left = 'auto'; win.style.top = 'auto';
+                win.style.right = '16px'; win.style.bottom = '80px';
+                win.style.width = d2.w; win.style.height = d2.h;
+            }
+        };
         const cycleSize = () => {
             const c = cfg();
             c.winSize = c.winSize === 's' ? 'm' : c.winSize === 'm' ? 'l' : 's';
             save();
             win.querySelector('.dc-size').textContent = '大小:' + (c.winSize === 's' ? '小' : c.winSize === 'l' ? '大' : '中');
-            const d2 = winDims();
-            win.style.width = d2.w; win.style.height = d2.h;
-            if (win.style.right === 'auto') { /* 拖动过则贴回右下 */ }
-            win.style.right = '16px'; win.style.bottom = '80px'; win.style.left = 'auto'; win.style.top = 'auto';
+            applyDims();
         };
         const toggleOrient = () => {
             const c = cfg();
             c.winOrient = c.winOrient === 'v' ? 'h' : 'v';
             save();
             win.querySelector('.dc-orient').textContent = c.winOrient === 'v' ? '📱竖' : '🖥横';
-            const d2 = winDims();
-            win.style.width = d2.w; win.style.height = d2.h;
-            win.style.right = '16px'; win.style.bottom = '80px'; win.style.left = 'auto'; win.style.top = 'auto';
+            applyDims();
         };
         win.querySelector('.dc-size').onclick = cycleSize;
         win.querySelector('.dc-orient').onclick = toggleOrient;
@@ -202,10 +218,10 @@ function buildConsoleWindow() {
         };
         let drag = null;
         head.addEventListener('pointerdown', (e) => {
-            if (e.target.tagName === 'BUTTON') return;
+            if (e.target.tagName === 'BUTTON' || window.innerWidth <= 768) return;
             const r = win.getBoundingClientRect();
             drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-            head.setPointerCapture(e.pointerId);
+            try { head.setPointerCapture(e.pointerId); } catch (_) {}
         });
         head.addEventListener('pointermove', (e) => {
             if (!drag) return;
@@ -583,8 +599,8 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.2 已启动（带错误弹窗与直发上报）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.6.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.4 已启动（修复窗口引用未登记导致误判失败）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.6.4 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     hookEvents();
     detectServer();
     setInterval(() => { if (serverMode !== true) detectServer(); }, 30000);
