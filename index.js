@@ -1,31 +1,29 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.1.0
+ * [diag-probe] 诊断探针 - 前端 v1.2.0（全程静默版）
  * 1. 包装 window.fetch：记录酒馆发出的每个 /api 请求（耗时/状态/路径）
  * 2. 钩住酒馆事件：聊天切换、生成开始/结束、保存设置等打时间戳
- * 3. 本地持久化：所有记录实时写入浏览器 localStorage（上限2000条，刷新不丢）
- * 4. 右下角 🩺 浮动按钮：一键导出 diag_log.jsonl；旁边 🗑 一键清空
- * 5. 若检测到服务端插件（/api/plugins/diag/report 存在），自动同步落盘；
- *    未安装则进入本地模式，绝不刷 404
- * 一切失败静默处理，绝不影响酒馆本体运行。
+ * 3. 本地持久化兜底：localStorage（上限2000条），刷新不丢
+ * 4. 检测到服务端插件时自动同步落盘（带访问密钥）；未检测到则纯本地，绝不刷 404
+ * 5. 无任何界面元素——全静默，分析者直接远程读取服务端日志
  */
 (function () {
-    // 防止重复注入
     if (window.__diagProbeInstalled) return;
     window.__diagProbeInstalled = true;
 
     const LS_KEY = 'diag_probe_log';
     const LS_MAX = 2000;
+    const REPORT_URL = '/api/plugins/diag/report?key=diag6666';
+    const DETECT_URL = '/api/plugins/diag/log?limit=1&key=diag6666';
     const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
-    let serverMode = null; // null=未检测 true=有后端 false=纯本地
+    let serverMode = null;
     let flushing = false;
-    const pending = []; // 仅 serverMode 下使用
+    const pending = [];
 
     function now() {
         return new Date().toLocaleTimeString('zh-CN', { hour12: false });
     }
 
-    // ---- 本地持久化 ----
     function lsRead() {
         try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (_) { return []; }
     }
@@ -47,13 +45,12 @@
         } catch (_) {}
     }
 
-    // ---- 服务端同步（仅在检测到后端插件时） ----
     function detectServer() {
         try {
-            window.fetch('/api/plugins/diag/log?limit=1', { method: 'GET' })
+            window.fetch(DETECT_URL, { method: 'GET' })
                 .then(res => {
                     serverMode = res.ok;
-                    push({ t: now(), kind: 'info', note: serverMode ? '检测到服务端插件，记录将同步落盘' : '未检测到服务端插件，进入本地存储模式' });
+                    push({ t: now(), kind: 'info', note: serverMode ? '检测到服务端插件，静默同步已开启' : '未检测到服务端插件，本地兜底模式' });
                 })
                 .catch(() => { serverMode = false; });
         } catch (_) { serverMode = false; }
@@ -64,7 +61,7 @@
         flushing = true;
         const batch = pending.splice(0, pending.length);
         try {
-            window.fetch('/api/plugins/diag/report', {
+            window.fetch(REPORT_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ items: batch }),
@@ -82,7 +79,6 @@
     }
     setInterval(flushServer, 5000);
 
-    // ---- 1. 包装 fetch ----
     const origFetch = window.fetch;
     window.fetch = async function (...args) {
         let url = '';
@@ -117,7 +113,6 @@
         }
     };
 
-    // ---- 2. 钩酒馆事件 ----
     function hookEvents() {
         try {
             const ctx = window.SillyTavern && window.SillyTavern.getContext && window.SillyTavern.getContext();
@@ -136,46 +131,8 @@
         }
     }
 
-    // ---- 3. 浮动按钮（导出/清空） ----
-    function buildUI() {
-        try {
-            if (document.getElementById('diag-probe-fab')) return;
-            const wrap = document.createElement('div');
-            wrap.id = 'diag-probe-fab';
-            wrap.style.cssText = 'position:fixed;right:12px;bottom:60px;z-index:99999;display:flex;flex-direction:column;gap:6px;font-size:12px;';
-            const exportBtn = document.createElement('button');
-            exportBtn.textContent = '🩺';
-            exportBtn.title = '诊断探针：导出日志（diag_log.jsonl）';
-            exportBtn.style.cssText = 'width:34px;height:34px;border-radius:50%;border:1px solid rgba(128,128,128,.5);background:rgba(30,30,30,.85);color:#fff;cursor:pointer;font-size:15px;';
-            exportBtn.onclick = function () {
-                try {
-                    const list = lsRead();
-                    const lines = list.map(o => JSON.stringify(o)).join('\n');
-                    const blob = new Blob([lines || '(无记录)'], { type: 'application/jsonl' });
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(blob);
-                    a.download = 'diag_log.jsonl';
-                    a.click();
-                    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-                } catch (e) { alert('导出失败: ' + e.message); }
-            };
-            const clearBtn = document.createElement('button');
-            clearBtn.textContent = '🗑';
-            clearBtn.title = '诊断探针：清空本地记录';
-            clearBtn.style.cssText = exportBtn.style.cssText + 'font-size:13px;';
-            clearBtn.onclick = function () {
-                if (confirm('清空诊断探针的本地记录？')) lsWrite([]);
-            };
-            wrap.appendChild(exportBtn);
-            wrap.appendChild(clearBtn);
-            document.body.appendChild(wrap);
-        } catch (_) {}
-    }
-
-    // ---- 启动 ----
     function boot() {
-        buildUI();
-        push({ t: now(), kind: 'info', note: 'diag-probe v1.1.0 已启动（本地持久化模式）' });
+        push({ t: now(), kind: 'info', note: 'diag-probe v1.2.0 已启动（全程静默模式）' });
         hookEvents();
         detectServer();
     }
