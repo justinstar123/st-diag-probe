@@ -118,87 +118,93 @@ function hookEvents() {
 
 // ---------- 📺 控制台小窗 ----------
 function buildConsoleWindow() {
-    const isMobile = window.innerWidth <= 768;
-    const win = document.createElement('div');
-    win.id = 'diag-console-win';
-    const basePos = isMobile
-        ? 'left:0;bottom:0;width:100vw;height:62vh;'
-        : 'right:20px;bottom:70px;width:560px;height:420px;';
-    win.style.cssText = 'position:fixed;' + basePos + 'z-index:99998;background:rgba(10,10,14,.92);color:#0f0;border:1px solid rgba(120,200,120,.5);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.5);font-family:monospace;';
-    win.innerHTML =
-        '<div class="dc-head" style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.5);cursor:move;user-select:none;flex-shrink:0;">' +
-        '<b style="color:#9fd89f;font-size:13px;">🖥 ST 服务器控制台</b>' +
-        '<span class="dc-stat" style="font-size:11px;color:#888;">…</span>' +
-        '<span style="flex:1"></span>' +
-        '<button class="dc-ka" title="iOS后台保活开关（静音播放）" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">保活:关</button>' +
-        '<button class="dc-pause" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">暂停</button>' +
-        '<button class="dc-close" style="background:none;border:1px solid #556;color:#f99;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">✕</button>' +
-        '</div>' +
-        '<pre class="dc-body" style="margin:0;padding:8px 10px;flex:1;overflow:auto;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;color:#0f0;"></pre>';
-    document.body.appendChild(win);
+    try {
+        const isMobile = window.innerWidth <= 768;
+        const win = document.createElement('div');
+        win.id = 'diag-console-win';
+        const basePos = isMobile
+            ? 'left:0;bottom:0;width:100vw;height:62vh;'
+            : 'right:20px;bottom:70px;width:560px;height:420px;';
+        win.style.cssText = 'position:fixed;' + basePos + 'z-index:99998;background:rgba(10,10,14,.92);color:#0f0;border:1px solid rgba(120,200,120,.5);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.5);font-family:monospace;';
+        win.innerHTML =
+            '<div class="dc-head" style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:rgba(0,0,0,.5);cursor:move;user-select:none;flex-shrink:0;">' +
+            '<b style="color:#9fd89f;font-size:13px;">🖥 ST 服务器控制台</b>' +
+            '<span class="dc-stat" style="font-size:11px;color:#888;">…</span>' +
+            '<span style="flex:1"></span>' +
+            '<button class="dc-ka" title="iOS后台保活开关（静音播放）" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">保活:关</button>' +
+            '<button class="dc-pause" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">暂停</button>' +
+            '<button class="dc-close" style="background:none;border:1px solid #556;color:#f99;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">✕</button>' +
+            '</div>' +
+            '<pre class="dc-body" style="margin:0;padding:8px 10px;flex:1;overflow:auto;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;color:#0f0;"></pre>';
+        document.body.appendChild(win);
 
-    const head = win.querySelector('.dc-head');
-    const body = win.querySelector('.dc-body');
-    const stat = win.querySelector('.dc-stat');
-    win.querySelector('.dc-close').onclick = () => {
-        clearInterval(consoleTimer); consoleTimer = null;
-        win.remove(); consoleWin = null;
-    };
-    win.querySelector('.dc-pause').onclick = (e) => {
-        consolePaused = !consolePaused;
-        e.target.textContent = consolePaused ? '继续' : '暂停';
-    };
-    let kaAudio = null;
-    win.querySelector('.dc-ka').onclick = (e) => {
-        try {
-            if (kaAudio) {
-                kaAudio.pause(); kaAudio = null;
-                if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
-                e.target.textContent = '保活:关';
-                return;
-            }
-            kaAudio = new Audio(makeSilentWavUrl(3));
-            kaAudio.loop = true;
-            kaAudio.volume = 0.02;
-            kaAudio.play().then(() => {
-                if (navigator.mediaSession) {
-                    navigator.mediaSession.metadata = new MediaMetadata({ title: 'SillyTavern 后台保活', artist: 'diag-probe' });
-                    navigator.mediaSession.playbackState = 'playing';
+        const head = win.querySelector('.dc-head');
+        const body = win.querySelector('.dc-body');
+        const stat = win.querySelector('.dc-stat');
+        win.querySelector('.dc-close').onclick = () => {
+            clearInterval(consoleTimer); consoleTimer = null;
+            win.remove(); consoleWin = null;
+        };
+        win.querySelector('.dc-pause').onclick = (e) => {
+            consolePaused = !consolePaused;
+            e.target.textContent = consolePaused ? '继续' : '暂停';
+        };
+        let kaAudio = null;
+        win.querySelector('.dc-ka').onclick = (e) => {
+            try {
+                if (kaAudio) {
+                    kaAudio.pause(); kaAudio = null;
+                    if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
+                    e.target.textContent = '保活:关';
+                    return;
                 }
-                e.target.textContent = '保活:开';
-            }).catch(err => alert('保活启动失败（需要点一下屏幕解锁播放）: ' + err.message));
-        } catch (err) { alert('保活失败: ' + err.message); }
-    };
-    let drag = null;
-    head.addEventListener('pointerdown', (e) => {
-        if (e.target.tagName === 'BUTTON') return;
-        const r = win.getBoundingClientRect();
-        drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-        head.setPointerCapture(e.pointerId);
-    });
-    head.addEventListener('pointermove', (e) => {
-        if (!drag) return;
-        win.style.left = Math.max(0, e.clientX - drag.dx) + 'px';
-        win.style.top = Math.max(0, e.clientY - drag.dy) + 'px';
-        win.style.right = 'auto'; win.style.bottom = 'auto';
-    });
-    head.addEventListener('pointerup', () => { drag = null; });
+                kaAudio = new Audio(makeSilentWavUrl(3));
+                kaAudio.loop = true;
+                kaAudio.volume = 0.02;
+                kaAudio.play().then(() => {
+                    if (navigator.mediaSession) {
+                        navigator.mediaSession.metadata = new MediaMetadata({ title: 'SillyTavern 后台保活', artist: 'diag-probe' });
+                        navigator.mediaSession.playbackState = 'playing';
+                    }
+                    e.target.textContent = '保活:开';
+                }).catch(err => alert('保活启动失败（需要点一下屏幕解锁播放）: ' + err.message));
+            } catch (err) { alert('保活失败: ' + err.message); }
+        };
+        let drag = null;
+        head.addEventListener('pointerdown', (e) => {
+            if (e.target.tagName === 'BUTTON') return;
+            const r = win.getBoundingClientRect();
+            drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+            head.setPointerCapture(e.pointerId);
+        });
+        head.addEventListener('pointermove', (e) => {
+            if (!drag) return;
+            win.style.left = Math.max(0, e.clientX - drag.dx) + 'px';
+            win.style.top = Math.max(0, e.clientY - drag.dy) + 'px';
+            win.style.right = 'auto'; win.style.bottom = 'auto';
+        });
+        head.addEventListener('pointerup', () => { drag = null; });
 
-    async function refresh() {
-        if (consolePaused || !document.body.contains(win)) return;
-        try {
-            const res = await window.fetch(consoleUrl() + '&t=' + Date.now());
-            const text = await res.text();
-            if (!document.body.contains(win)) return;
-            const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
-            body.textContent = text;
-            if (nearBottom) body.scrollTop = body.scrollHeight;
-            stat.textContent = '更新于 ' + now();
-        } catch (_) { stat.textContent = '拉取失败'; }
+        async function refresh() {
+            if (consolePaused || !document.body.contains(win)) return;
+            try {
+                const res = await window.fetch(consoleUrl() + '&t=' + Date.now());
+                const text = await res.text();
+                if (!document.body.contains(win)) return;
+                const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+                body.textContent = text;
+                if (nearBottom) body.scrollTop = body.scrollHeight;
+                stat.textContent = '更新于 ' + now();
+            } catch (_) { stat.textContent = '拉取失败'; }
+        }
+        refresh();
+        clearInterval(consoleTimer);
+        consoleTimer = setInterval(refresh, Number(cfg().refreshMs) || 2500);
+        return true;
+    } catch (e) {
+        push({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg: String(e && e.message) });
+        return false;
     }
-    refresh();
-    clearInterval(consoleTimer);
-    consoleTimer = setInterval(refresh, Number(cfg().refreshMs) || 2500);
 }
 function toggleConsoleWindow() {
     if (consoleWin) {
@@ -206,7 +212,12 @@ function toggleConsoleWindow() {
         if (btn) btn.onclick();
         return;
     }
-    buildConsoleWindow();
+    const ok = buildConsoleWindow();
+    if (!ok || !consoleWin || !document.body.contains(consoleWin)) {
+        // 浮动窗创建失败（多见于手机端）：兜底=新标签页直接打开日志文本
+        push({ t: now(), kind: 'error', where: 'toggleConsoleWindow', msg: '浮动窗创建失败，使用新标签页兜底' });
+        try { window.open('/api/plugins/diag/console?lines=300&key=' + KEY, '_blank'); } catch (_) {}
+    }
 }
 
 // ---------- 🔇 iOS 保活音频 ----------
