@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.8.2
+ * [diag-probe] 诊断探针 - 前端 v1.8.3
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -162,15 +162,19 @@ function buildConsoleWindow() {
         const win = document.createElement('dialog');
         win.id = 'diag-console-win';
         win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
+        const bstyle = 'background:none;border:1px solid #556;color:#cfc;padding:' + (isMob ? '2px 6px' : '2px 8px') + ';border-radius:6px;cursor:pointer;font-size:' + (isMob ? '11px' : '12px') + ';white-space:nowrap;flex-shrink:0;';
+        const sizeTxt = () => (cfg().winSize === 's' ? '小' : cfg().winSize === 'l' ? '大' : '中');
+        const sizeBtnText = () => (isMob ? sizeTxt() : '大小:' + sizeTxt());
+        const orientBtnText = () => (cfg().winOrient === 'v' ? (isMob ? '📱' : '📱竖') : (isMob ? '🖥' : '🖥横'));
         win.innerHTML =
-            '<div class="dc-head" style="display:flex;align-items:center;gap:6px;padding:8px 12px;background:rgba(0,0,0,.45);cursor:move;user-select:none;flex-shrink:0;">' +
-            '<b style="color:#7ee787;font-size:13px;">🖥 ST 服务器日志</b>' +
+            '<div class="dc-head" style="display:flex;align-items:center;gap:4px;padding:' + (isMob ? '6px 8px' : '8px 12px') + ';background:rgba(0,0,0,.45);cursor:move;user-select:none;flex-shrink:0;">' +
+            '<b style="color:#7ee787;font-size:13px;white-space:nowrap;flex-shrink:0;">' + (isMob ? '🖥 日志' : '🖥 ST 服务器日志') + '</b>' +
             '<span style="flex:1"></span>' +
-            '<button class="dc-size" title="切换尺寸(小/中/大)" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">大小:' + (cfg().winSize === 's' ? '小' : cfg().winSize === 'l' ? '大' : '中') + '</button>' +
-            '<button class="dc-orient" title="横屏/竖屏切换" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">' + (cfg().winOrient === 'v' ? '📱竖' : '🖥横') + '</button>' +
-            '<button class="dc-pip" title="开启画中画（滑后台可看到日志）" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">📱画中画</button>' +
-            '<button class="dc-pause" style="background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">暂停</button>' +
-            '<button class="dc-close" style="background:none;border:1px solid #556;color:#f99;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;">✕</button>' +
+            '<button class="dc-size" title="切换尺寸(小/中/大)" style="' + bstyle + '">' + sizeBtnText() + '</button>' +
+            '<button class="dc-orient" title="横屏/竖屏切换" style="' + bstyle + '">' + orientBtnText() + '</button>' +
+            '<button class="dc-pip" title="开启画中画（滑后台可看到日志）" style="' + bstyle + '">' + (isMob ? '📱' : '📱画中画') + '</button>' +
+            '<button class="dc-pause" style="' + bstyle + '">' + (isMob ? '⏸' : '暂停') + '</button>' +
+            '<button class="dc-close" style="' + bstyle + 'color:#f99;">✕</button>' +
             '</div>' +
             '<pre class="dc-body" style="margin:0;padding:10px 12px;flex:1;overflow:auto;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>';
         document.body.appendChild(win);
@@ -206,43 +210,50 @@ function buildConsoleWindow() {
                 }
             } catch (_) {}
         }, 120);
-        if (isMob) {
-            // 手机上直接铺满全屏：不玩定位，杜绝"跑到屏幕外"
-            win.style.left = '0'; win.style.top = '0';
-            win.style.right = '0'; win.style.bottom = '0';
-            win.style.width = '100vw';
-            win.style.height = '100dvh';
-            win.style.maxHeight = 'none';
-            win.style.borderRadius = '0';
-        }
         const head = win.querySelector('.dc-head');
         const body = win.querySelector('.dc-body');
         const stat = win.querySelector('.dc-stat');
         const applyDims = () => {
-            const d2 = winDims();
+            const vv = window.visualViewport;
+            const vw = Math.round(vv ? vv.width : window.innerWidth);
+            const vh = Math.round(vv ? vv.height : window.innerHeight);
+            const ox = vv ? vv.offsetLeft : 0;
+            const oy = vv ? vv.offsetTop : 0;
             if (window.innerWidth <= 768) {
-                win.style.left = '0'; win.style.top = '0';
-                win.style.right = '0'; win.style.bottom = '0';
-                win.style.width = '100vw'; win.style.height = '100dvh';
-                win.style.maxHeight = 'none'; win.style.borderRadius = '0';
+                // 手机：悬浮窗（不铺满），按可视区居中偏上，四周留白
+                const map = { s: [0.88, 0.34], m: [0.92, 0.54], l: [0.96, 0.78] };
+                const mm = map[cfg().winSize] || map.m;
+                const w = Math.round(vw * mm[0]);
+                const h = Math.round(vh * mm[1]);
+                win.style.left = Math.round(ox + (vw - w) / 2) + 'px';
+                win.style.top = Math.round(oy + Math.max(8, (vh - h) * 0.3)) + 'px';
+                win.style.right = 'auto'; win.style.bottom = 'auto';
+                win.style.width = w + 'px'; win.style.height = h + 'px';
+                win.style.maxHeight = 'none';
+                win.style.borderRadius = '14px';
             } else {
+                const d2 = winDims();
                 win.style.left = 'auto'; win.style.top = 'auto';
                 win.style.right = '16px'; win.style.bottom = '80px';
                 win.style.width = d2.w; win.style.height = d2.h;
             }
         };
+        applyDims();
+        const onRs = () => { try { if (document.body.contains(win)) applyDims(); } catch (_) {} };
+        window.addEventListener('resize', onRs);
+        try { if (window.visualViewport) window.visualViewport.addEventListener('resize', onRs); } catch (_) {}
         const cycleSize = () => {
             const c = cfg();
             c.winSize = c.winSize === 's' ? 'm' : c.winSize === 'm' ? 'l' : 's';
             save();
-            win.querySelector('.dc-size').textContent = '大小:' + (c.winSize === 's' ? '小' : c.winSize === 'l' ? '大' : '中');
+            win.querySelector('.dc-size').textContent = sizeBtnText();
             applyDims();
         };
         const toggleOrient = () => {
             const c = cfg();
             c.winOrient = c.winOrient === 'v' ? 'h' : 'v';
             save();
-            win.querySelector('.dc-orient').textContent = c.winOrient === 'v' ? '📱竖' : '🖥横';
+            win.querySelector('.dc-orient').textContent = orientBtnText();
             applyDims();
         };
         win.querySelector('.dc-size').onclick = cycleSize;
@@ -260,15 +271,17 @@ function buildConsoleWindow() {
         };
         let drag = null;
         head.addEventListener('pointerdown', (e) => {
-            if (e.target.tagName === 'BUTTON' || window.innerWidth <= 768) return;
+            if (e.target.tagName === 'BUTTON') return;
             const r = win.getBoundingClientRect();
             drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
             try { head.setPointerCapture(e.pointerId); } catch (_) {}
         });
         head.addEventListener('pointermove', (e) => {
             if (!drag) return;
-            win.style.left = Math.max(0, e.clientX - drag.dx) + 'px';
-            win.style.top = Math.max(0, e.clientY - drag.dy) + 'px';
+            const nx = Math.max(0, Math.min(window.innerWidth - 80, e.clientX - drag.dx));
+            const ny = Math.max(0, Math.min(window.innerHeight - 60, e.clientY - drag.dy));
+            win.style.left = nx + 'px';
+            win.style.top = ny + 'px';
             win.style.right = 'auto'; win.style.bottom = 'auto';
         });
         head.addEventListener('pointerup', () => { drag = null; });
@@ -741,7 +754,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.8.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.8.3</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -808,8 +821,8 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.8.2 已启动（手机端全屏日志+可见性自检+面板内嵌兜底）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.8.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.8.3 已启动（手机端改悬浮窗·按可视区自适应大小）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.8.3 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
