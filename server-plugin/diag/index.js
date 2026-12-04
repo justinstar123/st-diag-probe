@@ -147,7 +147,8 @@ async function init(router) {
             appendLine(it);
             // AI 回复生成完成 → 手机 Bark 推送
             if (it.kind === 'event' && it.event === 'GENERATION_ENDED') {
-                sendBark('✅ ST 回复好了', '酒馆的回复已生成完成，去看看吧');
+                const t = it.note ? ('✅ ' + it.note) : '✅ AI任务后台已完成';
+                sendBark(t, '酒馆的回复已生成完成，去看看吧');
             }
         }
         res.json({ ok: true, logged: items.length });
@@ -210,7 +211,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.6.1 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针后端 v1.6.2 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
