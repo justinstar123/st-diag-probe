@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.8.1
+ * [diag-probe] 诊断探针 - 前端 v1.8.2
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -207,9 +207,13 @@ function buildConsoleWindow() {
             } catch (_) {}
         }, 120);
         if (isMob) {
-            win.style.left = '0'; win.style.right = '0';
-            win.style.bottom = '0'; win.style.top = 'auto';
-            win.style.width = 'auto';
+            // 手机上直接铺满全屏：不玩定位，杜绝"跑到屏幕外"
+            win.style.left = '0'; win.style.top = '0';
+            win.style.right = '0'; win.style.bottom = '0';
+            win.style.width = '100vw';
+            win.style.height = '100dvh';
+            win.style.maxHeight = 'none';
+            win.style.borderRadius = '0';
         }
         const head = win.querySelector('.dc-head');
         const body = win.querySelector('.dc-body');
@@ -217,9 +221,10 @@ function buildConsoleWindow() {
         const applyDims = () => {
             const d2 = winDims();
             if (window.innerWidth <= 768) {
-                win.style.left = '0'; win.style.right = '0';
-                win.style.bottom = '0'; win.style.top = 'auto';
-                win.style.width = 'auto'; win.style.height = d2.h;
+                win.style.left = '0'; win.style.top = '0';
+                win.style.right = '0'; win.style.bottom = '0';
+                win.style.width = '100vw'; win.style.height = '100dvh';
+                win.style.maxHeight = 'none'; win.style.borderRadius = '0';
             } else {
                 win.style.left = 'auto'; win.style.top = 'auto';
                 win.style.right = '16px'; win.style.bottom = '80px';
@@ -736,7 +741,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.8.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.8.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -803,8 +808,8 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.8.1 已启动（showModal+可见性自检+面板内嵌兜底）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.8.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.8.2 已启动（手机端全屏日志+可见性自检+面板内嵌兜底）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.8.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
