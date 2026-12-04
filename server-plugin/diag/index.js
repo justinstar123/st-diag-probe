@@ -175,7 +175,7 @@ async function init(router) {
 
     router.get('/log', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
-        const n = Math.min(parseInt(req.query.limit, 10) || 100, 1000);
+        const n = Math.min(parseInt(req.query.limit, 10) || 100, 5000);
         const lines = readLast(n);
         res.type('text/plain; charset=utf-8').send(lines.join('\n') || '(diag_log.jsonl 暂无记录)');
     });
@@ -201,7 +201,17 @@ async function init(router) {
         const errors = all.filter(l => {
             try { const o = JSON.parse(l); return o.kind === 'fetch' && (o.status >= 400 || o.status === 'NETWORK_ERR'); } catch (_) { return false; }
         }).slice(-10);
+        let totalLines = 0, sizeMB = 0;
+        try {
+            if (fs.existsSync(LOG_PATH)) {
+                const st = fs.statSync(LOG_PATH);
+                sizeMB = Math.round(st.size / 1024 / 102.4) / 10;
+                totalLines = fs.readFileSync(LOG_PATH, 'utf8').split('\n').filter(Boolean).length;
+            }
+        } catch (_) {}
         res.json({
+            log_total_lines: totalLines,
+            log_size_MB: sizeMB,
             uptime_hours: Math.round(process.uptime() / 360) / 10,
             memory_MB: Math.round(mem.rss / 1024 / 1024),
             heap_MB: Math.round(mem.heapUsed / 1024 / 1024),
@@ -212,7 +222,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.6.3 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.6.4 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
