@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.14.0
+ * [diag-probe] 诊断探针 - 前端 v1.14.1
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -388,8 +388,6 @@ function buildConsoleWindow() {
         refresh();
         clearInterval(consoleTimer);
         consoleTimer = setInterval(refresh, Number(cfg().refreshMs) || 2500);
-        // 打开日志窗时顺手"武装"画中画：本次点击是用户手势，正好用来启动视频播放
-        try { armPipForBackground(); } catch (_) {}
         return true;
     } catch (e) {
         const msg = String((e && e.message) || e) + ' | ' + String((e && e.stack) || '').split('\n').slice(0, 2).join(' ');
@@ -454,12 +452,7 @@ function toggleConsoleWindow() {
         showErrorCard('日志窗口创建失败，请截图下方内容反馈：' + (window.__diagLastErr || '未知错误'));
         return;
     }
-    // 画中画时机：默认"滑出时才出现"；想开窗即出现可切到"打开时"
-    try {
-        if (cfg().autoPip === true) {
-            startPip(document.querySelector('#diag_set_pip'));
-        }
-    } catch (_) {}
+    // 画中画与日志窗已解绑：开窗不再触发任何画中画动作
 }
 
 // 轻量提示条（让每次点击都有可见反馈）
@@ -719,9 +712,9 @@ function tryEnterPip(src) {
         }
     } catch (_) {}
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) tryEnterPip('visibilitychange'); });
-document.addEventListener('pagehide', () => tryEnterPip('pagehide'));
-window.addEventListener('blur', () => { if (document.hidden) tryEnterPip('blur'); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && cfg().pipOn === true) tryEnterPip('visibilitychange'); });
+document.addEventListener('pagehide', () => { if (cfg().pipOn === true) tryEnterPip('pagehide'); });
+window.addEventListener('blur', () => { if (document.hidden && cfg().pipOn === true) tryEnterPip('blur'); });
 
 // ---------- 🔇 静音音频保活（兜底） ----------
 let kaBtnRef = null;
@@ -917,11 +910,11 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">' +
             '<div class="inline-drawer-toggle inline-drawer-header"><b>🖥 诊断探针</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>' +
             '<div class="inline-drawer-content">' +
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.0</b></div>' +
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.14.1</b></div>' +
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
-            row('画中画时机', '<select id="diag_set_pipwhen" class="diag-sel"><option value="bg">滑出浏览器时</option><option value="open">打开窗口时</option></select>') +
+            row('画中画时机', '<select id="diag_set_pipwhen" class="diag-sel"><option value="bg">滑出浏览器时</option><option value="open">立即进入</option></select>') +
             row('窗口大小', '<select id="diag_set_winsize" class="diag-sel"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('刷新间隔', '<input id="diag_set_refresh" class="diag-num" type="number" min="1000" max="10000" step="500"><span class="diag-mini">ms</span>') +
             row('日志行数', '<input id="diag_set_lines" class="diag-num" type="number" min="50" max="500" step="50">') +
@@ -951,13 +944,30 @@ function buildSettingsPanel() {
         };
 
         const pipBtn = $('diag_set_pip');
-        const syncPip = () => { const on = !!isPipActive; pipBtn.textContent = on ? '开' : '关'; pipBtn.classList.toggle('on', on); };
+        const syncPip = () => { const on = cfg().pipOn === true; pipBtn.textContent = on ? '开' : '关'; pipBtn.classList.toggle('on', on); };
         syncPip();
-        pipBtn.onclick = () => { if (isPipActive) stopPip(pipBtn); else startPip(pipBtn); setTimeout(syncPip, 500); };
+        pipBtn.onclick = () => {
+            const cc = cfg();
+            cc.pipOn = cc.pipOn !== true;
+            save();
+            try {
+                if (cc.pipOn) {
+                    if (cc.autoPip === true) startPip(pipBtn);
+                    else armPipForBackground();
+                } else {
+                    stopPip(pipBtn);
+                    resetPipMedia();
+                }
+            } catch (_) {}
+            setTimeout(syncPip, 500);
+        };
 
         const pw = $('diag_set_pipwhen');
         pw.value = cfg().autoPip === true ? 'open' : 'bg';
-        pw.onchange = () => { const cc = cfg(); cc.autoPip = pw.value === 'open'; save(); };
+        pw.onchange = () => {
+            const cc = cfg(); cc.autoPip = pw.value === 'open'; save();
+            try { if (cc.pipOn) { if (cc.autoPip) startPip(pipBtn); else armPipForBackground(); } } catch (_) {}
+        };
         const wsz = $('diag_set_winsize');
         wsz.value = cfg().winSize || 's';
         wsz.onchange = () => {
@@ -1038,7 +1048,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.14.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
