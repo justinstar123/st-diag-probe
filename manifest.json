@@ -1,0 +1,9 @@
+{
+    "display_name": "诊断探针（前端）",
+    "loading_order": 9999,
+    "js": "index.js",
+    "css": "",
+    "author": "star的助手",
+    "version": "1.0.0",
+    "homePage": ""
+}
