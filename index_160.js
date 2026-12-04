@@ -52,6 +52,17 @@ function lsRead() {
 function lsWrite(list) {
     try { localStorage.setItem(LS_KEY, JSON.stringify(list.slice(-LS_MAX))); } catch (_) {}
 }
+// ---------- 独立直发上报（不依赖 serverMode，出错必达服务器） ----------
+function directReport(entry) {
+    try {
+        window.fetch(`/api/plugins/diag/report?key=${KEY}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: [entry] }),
+        }).catch(() => {});
+    } catch (_) {}
+}
+
 function push(entry) {
     try {
         entry.src = 'fe';
@@ -219,7 +230,10 @@ function buildConsoleWindow() {
         consoleTimer = setInterval(refresh, Number(cfg().refreshMs) || 2500);
         return true;
     } catch (e) {
-        push({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg: String(e && e.message) });
+        const msg = String((e && e.message) || e) + ' | ' + String((e && e.stack) || '').split('\n').slice(0, 2).join(' ');
+        push({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg });
+        directReport({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg });
+        try { alert('【诊断探针】日志窗口创建失败：\n' + msg); } catch (_) {}
         return false;
     }
 }
@@ -544,12 +558,20 @@ function buildSettingsPanel() {
 
 // ---------- 启动 ----------
 function boot() {
-    injectStyles();
-    buildOrb();
-    buildSettingsPanel();
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.0 已启动（日志窗口大中小/横竖+音轨自动PiP+贴边球z-index拉满）' });
+    try {
+        injectStyles();
+        buildOrb();
+        buildSettingsPanel();
+    } catch (e) {
+        const msg = String((e && e.message) || e);
+        try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
+        directReport({ t: now(), kind: 'error', where: 'boot', msg });
+    }
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.2 已启动（带错误弹窗与直发上报）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.6.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     hookEvents();
     detectServer();
+    setInterval(() => { if (serverMode !== true) detectServer(); }, 30000);
 }
 if (document.readyState === 'complete' || document.readyState === 'interactive') {
     setTimeout(boot, 1500);
