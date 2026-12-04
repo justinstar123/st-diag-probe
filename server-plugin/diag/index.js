@@ -121,7 +121,7 @@ function sendBark(title, body, force) {
         const t = Date.now();
         if (!force && t - lastBarkAt < 4000) return resolve({ ok: false, reason: 'throttled' });
         lastBarkAt = t;
-        const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) + '?group=st&sound=minuet';
+        const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) + '?group=st&sound=none';
         try {
             const lib = url.indexOf('https:') === 0 ? https : require('http');
             const req = lib.get(url, { timeout: 8000 }, r => {
@@ -147,7 +147,7 @@ async function init(router) {
             appendLine(it);
             // AI 回复生成完成 → 手机 Bark 推送
             if (it.kind === 'event' && it.event === 'GENERATION_ENDED') {
-                const t = it.note ? ('✅ ' + it.note) : '✅ AI任务后台已完成';
+                const t = it.note ? ('✓ ' + it.note) : '✓ AI任务后台已完成';
                 sendBark(t, '酒馆的回复已生成完成，去看看吧');
             }
         }
@@ -168,7 +168,7 @@ async function init(router) {
         saveBark({ url: base });
         let result = null;
         if (req.body && req.body.test && base) {
-            result = await sendBark('✅ Bark 已接通', '以后 AI 回复完成会推送到这里', true);
+            result = await sendBark('✓ Bark 已接通', '以后 AI 回复完成会推送到这里', true);
         }
         res.json({ ok: true, configured: !!base, base, result });
     });
@@ -222,7 +222,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.6.4 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.6.5 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
