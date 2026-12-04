@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.11.0
+ * [diag-probe] 诊断探针 - 前端 v1.11.1
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -762,9 +762,9 @@ function buildOrb() {
     if (orbEl) return;
     orbEl = document.createElement('div');
     orbEl.id = 'diag-orb';
-    orbEl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#7ee787" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20.4 7v10L12 21.4 3.6 17V7z"/><path d="M9.6 10.6 12 13l-2.4 2.4"/><path d="M13.4 15.4h3"/></svg>';
+    orbEl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa4ae" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20.4 7v10L12 21.4 3.6 17V7z"/><path d="M9.6 10.6 12 13l-2.4 2.4"/><path d="M13.4 15.4h3"/></svg>';
     orbEl.title = 'ST 诊断探针：点击打开日志窗口（双击日志窗可关闭）';
-    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(12,22,14,.92);color:#7ee787;cursor:pointer;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;border:1px solid rgba(126,231,135,.6);border-radius:9px 0 0 9px;filter:drop-shadow(0 4px 10px rgba(0,0,0,.28));';
+    orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(28,30,34,.92);color:#9aa4ae;cursor:pointer;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;border:1px solid rgba(154,164,174,.45);border-radius:9px 0 0 9px;filter:drop-shadow(0 4px 10px rgba(0,0,0,.28));';
     applyOrbPos();
     document.body.appendChild(orbEl);
     let activePointer = null, dragging = false, moved = 0, justDragged = false, start = { x: 0, y: 0 };
@@ -846,7 +846,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.11.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.11.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -937,8 +937,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.0 已启动（日志缩放 0.55 极小字·autoPictureInPicture 自动画中画）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.1 已启动（悬浮球改灰色低存在感）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
