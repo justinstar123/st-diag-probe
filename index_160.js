@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.6.4
+ * [diag-probe] 诊断探针 - 前端 v1.6.5
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -255,16 +255,39 @@ function buildConsoleWindow() {
     }
 }
 function toggleConsoleWindow() {
+    // 任何一次点击都留痕：万一仍无反应，我远程能看到"点击已到达"还是"根本没触发"
+    try {
+        push({ t: now(), kind: 'info', note: 'orb-click/打开日志窗口' });
+        directReport({ t: now(), kind: 'info', note: 'open-console-click' });
+    } catch (_) {}
+    // 旧引用若已不在页面上（失效），不要当"已打开"而吞掉点击
+    if (consoleWin && !document.body.contains(consoleWin)) consoleWin = null;
     if (consoleWin) {
         const btn = consoleWin.querySelector('.dc-close');
-        if (btn) btn.onclick();
+        if (btn && typeof btn.onclick === 'function') { btn.onclick(); return; }
+        try { consoleWin.remove(); } catch (_) {}
+        consoleWin = null;
         return;
     }
+    showToast('🖥 正在打开日志窗口…');
     const ok = buildConsoleWindow();
-    if (!ok || !consoleWin || !document.body.contains(consoleWin)) {
-        push({ t: now(), kind: 'error', where: 'toggleConsoleWindow', msg: '窗口创建失败（无新标签页兜底，已改为页内错误卡片）' });
+    if (!ok) {
         showErrorCard('日志窗口创建失败，请截图下方内容反馈：' + (window.__diagLastErr || '未知错误'));
     }
+}
+
+// 轻量提示条（让每次点击都有可见反馈）
+function showToast(msg) {
+    try {
+        let t = document.getElementById('diag-toast');
+        if (t) t.remove();
+        t = document.createElement('div');
+        t.id = 'diag-toast';
+        t.textContent = msg;
+        t.style.cssText = 'position:fixed;left:50%;bottom:16%;transform:translateX(-50%);z-index:2147483600;background:rgba(12,14,20,.95);color:#c9d1d9;border:1px solid rgba(120,200,120,.5);border-radius:10px;padding:8px 14px;font-size:13px;max-width:82vw;text-align:center;';
+        document.body.appendChild(t);
+        setTimeout(() => { try { t.remove(); } catch (_) {} }, 1800);
+    } catch (_) {}
 }
 
 // 页内错误卡片（替代新标签页兜底）
@@ -481,7 +504,7 @@ function buildOrb() {
     orbEl.style.cssText = 'position:fixed;z-index:2147483000;top:' + orbState.y + 'px;width:' + ORB_W + 'px;height:' + ORB_H + 'px;display:flex;align-items:center;justify-content:center;background:rgba(20,40,20,.9);color:#7ee787;cursor:grab;touch-action:none;user-select:none;border:2px solid rgba(120,200,120,.7);border-radius:10px 0 0 10px;font-size:19px;filter:drop-shadow(0 6px 14px rgba(0,0,0,.3));';
     applyOrbPos();
     document.body.appendChild(orbEl);
-    let activePointer = null, dragging = false, moved = 0, start = { x: 0, y: 0 };
+    let activePointer = null, dragging = false, moved = 0, justDragged = false, start = { x: 0, y: 0 };
     orbEl.addEventListener('pointerdown', (e) => {
         activePointer = e.pointerId; dragging = false; moved = 0;
         start = { x: e.clientX, y: e.clientY };
@@ -506,9 +529,9 @@ function buildOrb() {
         orbEl.style.transition = ''; orbEl.style.opacity = '0.8';
         if (!dragging || moved < 8) {
             orbEl.style.left = 'auto'; applyOrbPos();
-            onClickOrb();
-            return;
+            return; // 点击统一交给 click 事件处理（iOS Safari 对 click 更可靠）
         }
+        justDragged = true;
         const left = parseFloat(orbEl.style.left) || 0;
         const right = window.innerWidth - (left + ORB_W);
         if (left <= SNAP) orbState.dock = 'left';
@@ -519,6 +542,23 @@ function buildOrb() {
     }
     orbEl.addEventListener('pointerup', onUp);
     orbEl.addEventListener('pointercancel', onUp);
+    // 点击入口：click + touchend 双通道，400ms 防重（哪条先到用哪条，iOS 上更稳）
+    let lastAct = 0;
+    const triggerOpen = () => {
+        if (justDragged) { justDragged = false; return; }
+        const nowMs = Date.now();
+        if (nowMs - lastAct < 400) return;
+        lastAct = nowMs;
+        onClickOrb();
+    };
+    orbEl.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        triggerOpen();
+    });
+    orbEl.addEventListener('touchend', (e) => {
+        try { e.preventDefault(); } catch (_) {}
+        triggerOpen();
+    }, { passive: false });
     window.addEventListener('resize', () => { if (orbEl) applyOrbPos(); });
 }
 
@@ -599,8 +639,21 @@ function boot() {
         try { alert('【诊断探针】启动异常：\n' + msg); } catch (_) {}
         directReport({ t: now(), kind: 'error', where: 'boot', msg });
     }
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.4 已启动（修复窗口引用未登记导致误判失败）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.6.4 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.6.5 已启动（点击双通道+失效引用自愈+点击留痕）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.6.5 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    try {
+        window.addEventListener('error', (ev) => {
+            const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
+            push({ t: now(), kind: 'error', where: 'window.onerror', msg: m });
+            window.__diagLastErr = m;
+        });
+        window.addEventListener('unhandledrejection', (ev) => {
+            const r = ev && ev.reason;
+            const m = String((r && r.message) || r);
+            push({ t: now(), kind: 'error', where: 'unhandledrejection', msg: m });
+            window.__diagLastErr = m;
+        });
+    } catch (_) {}
     hookEvents();
     detectServer();
     setInterval(() => { if (serverMode !== true) detectServer(); }, 30000);
