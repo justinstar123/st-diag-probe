@@ -10,7 +10,52 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const https = require('https');
+const crypto = require('crypto');
 const express = require('express');
+
+// ---- 自更新引擎：启动时与每6小时，从 GitHub 拉最新版对照，有变化自动覆盖自己 ----
+const SELF_URLS = [
+    'https://raw.githubusercontent.com/justinstar123/st-diag-probe/main/server-plugin/diag/index.js',
+    'https://gh-proxy.org/https://raw.githubusercontent.com/justinstar123/st-diag-probe/main/server-plugin/diag/index.js',
+];
+function httpGetText(url, timeoutMs) {
+    return new Promise((resolve) => {
+        try {
+            const req = https.get(url, { timeout: timeoutMs || 8000 }, r => {
+                if (r.statusCode !== 200) { r.resume(); return resolve(null); }
+                let d = '';
+                r.on('data', c => { d += c; });
+                r.on('end', () => resolve(d));
+            });
+            req.on('error', () => resolve(null));
+            req.on('timeout', () => { req.destroy(); resolve(null); });
+        } catch (_) { resolve(null); }
+    });
+}
+async function selfUpdate() {
+    try {
+        const selfPath = __filename;
+        const cur = fs.readFileSync(selfPath, 'utf8');
+        for (const u of SELF_URLS) {
+            const remote = await httpGetText(u);
+            if (remote && remote.indexOf('module.exports') !== -1) {
+                const a = crypto.createHash('md5').update(cur).digest('hex');
+                const b = crypto.createHash('md5').update(remote).digest('hex');
+                if (a !== b) {
+                    try { fs.copyFileSync(selfPath, selfPath + '.bak'); } catch (_) {}
+                    fs.writeFileSync(selfPath, remote);
+                    console.log('[diag] 检测到新版本，已自动更新文件，下次重启生效');
+                } else {
+                    console.log('[diag] 版本检查：已是最新');
+                }
+                return;
+            }
+        }
+        console.log('[diag] 版本检查：网络不可达，跳过');
+    } catch (_) { /* 静默 */ }
+}
+setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
@@ -49,6 +94,7 @@ function checkKey(req) { return req.query.key === KEY; }
 
 async function init(router) {
     const json = express.json({ limit: '2mb' });
+    selfUpdate(); // 启动时后台检查更新（不阻塞）
 
     router.post('/report', json, (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
@@ -96,7 +142,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.3.0 已加载。端点: /log /console /status (需 ?key=)');
+    console.log('[diag] 诊断探针后端 v1.4.0 已加载（带自更新引擎）。端点: /log /console /status (需 ?key=)');
     return Promise.resolve();
 }
 
