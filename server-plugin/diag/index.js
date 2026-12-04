@@ -1,20 +1,22 @@
 'use strict';
 /**
- * [diag] 诊断探针 - 后端接收器 v1.2.0
- * 接收前端探针上报的动作记录，写入 C:\SillyTavern\diag_log.jsonl
- * 路由（均需 ?key= 访问密钥，默认 diag6666，可在下方 KEY 常量修改）：
- *   POST /api/plugins/diag/report?key=...  前端批量上报
- *   GET  /api/plugins/diag/log?limit=100&key=...   最近记录（纯文本）
- *   GET  /api/plugins/diag/status?key=...          服务器健康状态 JSON（内存/运行时长/慢请求汇总）
+ * [diag] 诊断探针 - 后端接收器 v1.3.0
+ * 端点（均需 ?key= 访问密钥，默认 diag6666）：
+ *   POST /report                    前端批量上报
+ *   GET  /log?limit=100             最近动作记录（纯文本）
+ *   GET  /console?lines=150         服务器控制台日志尾部（server_log.txt）
+ *   GET  /status                    服务器健康状态 JSON
  */
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const express = require('express');
 
-const KEY = 'diag6666'; // ← 想换访问密钥就改这里
+const KEY = 'diag6666';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
-const MAX_SIZE = 10 * 1024 * 1024; // 10MB 轮换
+const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
+const CONSOLE_OLD = CONSOLE_PATH + '.old';
+const MAX_SIZE = 10 * 1024 * 1024;
 
 function appendLine(obj) {
     try {
@@ -24,20 +26,26 @@ function appendLine(obj) {
             fs.renameSync(LOG_PATH, old);
         }
         fs.appendFileSync(LOG_PATH, JSON.stringify(obj) + '\n');
-    } catch (_) { /* 静默，绝不影响酒馆 */ }
+    } catch (_) {}
+}
+
+function tailLines(filePath, n) {
+    try {
+        if (!fs.existsSync(filePath)) return null;
+        const content = fs.readFileSync(filePath, 'utf8');
+        const lines = content.replace(/\r/g, '').split('\n').filter(l => l.length > 0);
+        return lines.slice(-n);
+    } catch (_) { return null; }
 }
 
 function readLast(n) {
     try {
         if (!fs.existsSync(LOG_PATH)) return [];
-        const lines = fs.readFileSync(LOG_PATH, 'utf8').trim().split('\n');
-        return lines.slice(-n);
+        return fs.readFileSync(LOG_PATH, 'utf8').trim().split('\n').slice(-n);
     } catch (_) { return []; }
 }
 
-function checkKey(req) {
-    return req.query.key === KEY;
-}
+function checkKey(req) { return req.query.key === KEY; }
 
 async function init(router) {
     const json = express.json({ limit: '2mb' });
@@ -45,9 +53,7 @@ async function init(router) {
     router.post('/report', json, (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
         const items = Array.isArray(req.body && req.body.items) ? req.body.items : [];
-        for (const it of items) {
-            if (it && typeof it === 'object') appendLine(it);
-        }
+        for (const it of items) if (it && typeof it === 'object') appendLine(it);
         res.json({ ok: true, logged: items.length });
     });
 
@@ -56,6 +62,17 @@ async function init(router) {
         const n = Math.min(parseInt(req.query.limit, 10) || 100, 1000);
         const lines = readLast(n);
         res.type('text/plain; charset=utf-8').send(lines.join('\n') || '(diag_log.jsonl 暂无记录)');
+    });
+
+    // 服务器控制台日志尾部（来自 auto_restart.bat 的重定向）
+    router.get('/console', (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const n = Math.min(parseInt(req.query.lines, 10) || 150, 1000);
+        let lines = tailLines(CONSOLE_PATH, n);
+        if (lines === null) lines = tailLines(CONSOLE_OLD, n);
+        res.type('text/plain; charset=utf-8').send(
+            lines ? lines.join('\n') : '(未找到 server_log.txt——酒馆若不是用 auto_restart.bat 启动的，日志不在文件里)'
+        );
     });
 
     router.get('/status', (req, res) => {
@@ -79,7 +96,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针后端 v1.2.0 已加载。日志: diag_log.jsonl | 端点: /log /status (需 ?key=)');
+    console.log('[diag] 诊断探针后端 v1.3.0 已加载。端点: /log /console /status (需 ?key=)');
     return Promise.resolve();
 }
 
@@ -91,6 +108,6 @@ module.exports = {
     info: {
         id: 'diag',
         name: '诊断探针',
-        description: '记录酒馆全部动作耗时与结果，用于排查卡顿。数据写入 diag_log.jsonl。',
+        description: '记录酒馆全部动作耗时与结果，提供服务器控制台日志小窗与健康状态。',
     },
 };
