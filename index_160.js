@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.10.2
+ * [diag-probe] 诊断探针 - 前端 v1.11.0
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -168,7 +168,9 @@ function buildConsoleWindow() {
             '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:flex-start;justify-content:flex-start;padding:3px;box-sizing:border-box;cursor:move;touch-action:none;z-index:3;">' +
             '<span style="width:5px;height:5px;border-radius:50%;background:rgba(46,104,60,.95);display:block;"></span>' +
             '</div>' +
-            '<pre class="dc-body" style="margin:0;padding:2px 3px;flex:1;overflow:auto;font-size:6px;line-height:1.15;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>' +
+            '<div class="dc-bodywrap" style="position:relative;flex:1;overflow:hidden;">' +
+            '<pre class="dc-body" style="position:absolute;left:0;top:0;width:182%;height:182%;transform:scale(0.55);transform-origin:0 0;margin:0;padding:2px 3px;overflow:auto;font-size:8px;line-height:1.2;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>' +
+            '</div>' +
             '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;z-index:3;">' +
             '<span style="position:absolute;right:0;bottom:0;width:7px;height:7px;display:block;background:linear-gradient(135deg,transparent 40%,rgba(126,231,135,.55) 40%);border-bottom-right-radius:6px;"></span>' +
             '</div>';
@@ -467,6 +469,12 @@ function ensurePipMedia() {
     pipVideo.volume = 0.02;
     pipVideo.autoplay = true;
     pipVideo.playsInline = true;
+    // 让 Safari 在页面隐藏时自动接管画中画
+    try {
+        pipVideo.autoPictureInPicture = true;
+        pipVideo.disablePictureInPicture = false;
+        pipVideo.setAttribute('autopictureinpicture', '');
+    } catch (_) {}
     pipVideo.setAttribute('playsinline', '');
     pipVideo.setAttribute('webkit-playsinline', '');
     pipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:200px;height:112px;opacity:0.006;pointer-events:none;z-index:2147483000;';
@@ -581,6 +589,7 @@ let pipArmed = false;
 function armPipForBackground() {
     try {
         ensurePipMedia();
+        try { if (pipVideo && !pipVideo.isConnected) document.body.appendChild(pipVideo); } catch (_) {}
         startPipLoops();
         try { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (_) {}
         const p = pipVideo.play();
@@ -637,23 +646,24 @@ function resetPipMedia() {
     isPipActive = false;
 }
 // Safari 滑到后台时自动请求画中画（双保险之一）
-document.addEventListener('visibilitychange', () => {
+function tryEnterPip(src) {
     try {
-        if (!document.hidden) return;
         if (!pipVideo) return;
         if (document.pictureInPictureElement) return;
         try { if (pipVideo.paused) { const p = pipVideo.play(); if (p && p.catch) p.catch(() => {}); } } catch (_) {}
-        // iOS Safari 上 webkitSetPresentationMode 最稳（同步生效），优先用它
         if (typeof pipVideo.webkitSetPresentationMode === 'function') {
             pipVideo.webkitSetPresentationMode('picture-in-picture');
-            push({ t: now(), kind: 'info', note: '切到后台 → 自动画中画(webkitSetPresentationMode)' });
+            push({ t: now(), kind: 'info', note: src + ' → 自动画中画(webkitSetPresentationMode)' });
         } else if (typeof pipVideo.requestPictureInPicture === 'function') {
             pipVideo.requestPictureInPicture().then(() => {
-                push({ t: now(), kind: 'info', note: '切到后台 → 自动画中画(requestPictureInPicture)' });
+                push({ t: now(), kind: 'info', note: src + ' → 自动画中画(requestPictureInPicture)' });
             }).catch(() => {});
         }
     } catch (_) {}
-});
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) tryEnterPip('visibilitychange'); });
+document.addEventListener('pagehide', () => tryEnterPip('pagehide'));
+window.addEventListener('blur', () => { if (document.hidden) tryEnterPip('blur'); });
 
 // ---------- 🔇 静音音频保活（兜底） ----------
 let kaBtnRef = null;
@@ -836,7 +846,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.10.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.11.0</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -927,8 +937,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.10.2 已启动（6px 极小字·暗绿小点·拖动改 document 级）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.10.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.0 已启动（日志缩放 0.55 极小字·autoPictureInPicture 自动画中画）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.0 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
