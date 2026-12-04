@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.11.3
+ * [diag-probe] 诊断探针 - 前端 v1.11.4
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -473,38 +473,26 @@ function ensurePipMedia() {
     pipCanvas.height = pipV ? 640 : 360;
     pipCtx = pipCanvas.getContext('2d');
     pipVideo = document.createElement('video');
-    pipVideo.muted = false;
-    pipVideo.volume = 0.02;
+    // 参照 Mini-Loader：静音 + 纯画面，不混音轨（带声音反而更容易被系统当音频播掉）
+    pipVideo.muted = true;
+    pipVideo.volume = 0;
     pipVideo.autoplay = true;
+    pipVideo.controls = true;
     pipVideo.playsInline = true;
-    // 让 Safari 在页面隐藏时自动接管画中画
     try {
         pipVideo.autoPictureInPicture = true;
         pipVideo.disablePictureInPicture = false;
         pipVideo.setAttribute('autopictureinpicture', '');
     } catch (_) {}
+    pipVideo.setAttribute('muted', '');
     pipVideo.setAttribute('playsinline', '');
     pipVideo.setAttribute('webkit-playsinline', '');
-    pipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:200px;height:112px;opacity:0.006;pointer-events:none;z-index:2147483000;';
+    pipVideo.style.cssText = 'position:fixed;right:0;bottom:0;width:240px;height:135px;opacity:0.005;pointer-events:none;z-index:-1;';
     document.body.appendChild(pipVideo);
     try {
         if (pipCanvas.captureStream) pipStream = pipCanvas.captureStream(15);
         else if (pipCanvas.mozCaptureStream) pipStream = pipCanvas.mozCaptureStream(15);
-        if (pipStream) {
-            // 混入近无声音轨：iOS 把带音轨的播放页当媒体页 → 滑到后台自动画中画+保活
-            try {
-                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-                const osc = audioCtx.createOscillator();
-                const gain = audioCtx.createGain();
-                gain.gain.value = 0.0015;
-                osc.frequency.value = 60;
-                osc.connect(gain); gain.connect(audioCtx.destination); osc.start();
-                const dst = audioCtx.createMediaStreamDestination();
-                gain.connect(dst);
-                const mixed = new MediaStream([...pipStream.getVideoTracks(), ...dst.stream.getAudioTracks()]);
-                pipVideo.srcObject = mixed;
-            } catch (_) { pipVideo.srcObject = pipStream; }
-        }
+        if (pipStream) pipVideo.srcObject = pipStream;
     } catch (_) {}
     pipVideo.addEventListener('enterpictureinpicture', () => { isPipActive = true; });
     pipVideo.addEventListener('leavepictureinpicture', () => { isPipActive = false; });
@@ -611,38 +599,41 @@ function armPipForBackground() {
 function startPip(btn) {
     ensurePipMedia();
     startPipLoops();
-    try { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); } catch (_) {}
     const p = pipVideo.play();
     if (p && p.catch) p.catch(() => {});
-    // 让系统把它当成"正在播放的媒体"，锁屏/控制中心也能看到
-    try {
-        if ('mediaSession' in navigator) {
-            navigator.mediaSession.metadata = new MediaMetadata({ title: 'ST 服务器日志', artist: '诊断探针', album: 'diag-probe' });
-            navigator.mediaSession.playbackState = 'playing';
+    const enter = (tag) => {
+        if (!pipVideo) return;
+        if (document.pictureInPictureElement) return;
+        if (typeof pipVideo.webkitSetPresentationMode === 'function') {
+            try {
+                pipVideo.webkitSetPresentationMode('picture-in-picture');
+                push({ t: now(), kind: 'info', note: '画中画请求成功发出(webkit,' + tag + ')' });
+                setTimeout(() => {
+                    if (document.pictureInPictureElement) isPipActive = true;
+                }, 800);
+                return;
+            } catch (e) {
+                push({ t: now(), kind: 'info', note: 'webkit 画中画失败(' + tag + '):' + String(e && e.message) });
+            }
         }
+        if (typeof pipVideo.requestPictureInPicture === 'function') {
+            pipVideo.requestPictureInPicture().then(() => {
+                isPipActive = true;
+                if (btn) btn.textContent = '📱 后台保活:开';
+                push({ t: now(), kind: 'info', note: '画中画开启(requestPiP,' + tag + ')' });
+            }).catch(() => {
+                push({ t: now(), kind: 'info', note: '画中画请求被拒(' + tag + '),状态=' + pipVideo.readyState + ' paused=' + pipVideo.paused });
+            });
+        } else {
+            push({ t: now(), kind: 'info', note: '此浏览器不支持网页画中画(' + tag + ')' });
+        }
+    };
+    // 立刻试一次（手势内），再等视频真正出帧后补一次
+    enter('立即');
+    try {
+        pipVideo.addEventListener('playing', () => enter('playing'), { once: true });
+        setTimeout(() => enter('延迟'), 700);
     } catch (_) {}
-    // iOS Safari：优先 webkitSetPresentationMode（Safari 专有 API，手势内调用最可靠）
-    if (typeof pipVideo.webkitSetPresentationMode === 'function') {
-        try {
-            pipVideo.webkitSetPresentationMode('picture-in-picture');
-            isPipActive = true;
-            if (btn) btn.textContent = '📱 后台保活:开';
-            push({ t: now(), kind: 'info', note: '画中画开启(webkitSetPresentationMode)' });
-            return;
-        } catch (_) {}
-    }
-    if (typeof pipVideo.requestPictureInPicture === 'function') {
-        pipVideo.requestPictureInPicture().then(() => {
-            isPipActive = true;
-            if (btn) btn.textContent = '📱 后台保活:开';
-            push({ t: now(), kind: 'info', note: '画中画开启(requestPictureInPicture)' });
-        }).catch(() => {
-            toggleKeepalive(btn);
-            push({ t: now(), kind: 'info', note: '画中画请求被拒，切换静音音频保活' });
-        });
-    } else {
-        toggleKeepalive(btn);
-    }
 }
 function stopPip(btn) {
     try { if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {}); } catch (_) {}
@@ -864,7 +855,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.11.3</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.11.4</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -965,8 +956,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.3 已启动（iOS 优先 webkitSetPresentationMode + MediaSession）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.3 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.11.4 已启动（纯画面静音 PiP，参照 Mini-Loader）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.11.4 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
