@@ -231,9 +231,10 @@ function buildConsoleWindow() {
         return true;
     } catch (e) {
         const msg = String((e && e.message) || e) + ' | ' + String((e && e.stack) || '').split('\n').slice(0, 2).join(' ');
+        window.__diagLastErr = msg;
         push({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg });
         directReport({ t: now(), kind: 'error', where: 'buildConsoleWindow', msg });
-        try { alert('【诊断探针】日志窗口创建失败：\n' + msg); } catch (_) {}
+        showErrorCard('日志窗口创建失败：\n' + msg);
         return false;
     }
 }
@@ -245,9 +246,24 @@ function toggleConsoleWindow() {
     }
     const ok = buildConsoleWindow();
     if (!ok || !consoleWin || !document.body.contains(consoleWin)) {
-        push({ t: now(), kind: 'error', where: 'toggleConsoleWindow', msg: '窗口创建失败，使用新标签页兜底' });
-        try { window.open(`/api/plugins/diag/console?lines=300&key=${KEY}`, '_blank'); } catch (_) {}
+        push({ t: now(), kind: 'error', where: 'toggleConsoleWindow', msg: '窗口创建失败（无新标签页兜底，已改为页内错误卡片）' });
+        showErrorCard('日志窗口创建失败，请截图下方内容反馈：' + (window.__diagLastErr || '未知错误'));
     }
+}
+
+// 页内错误卡片（替代新标签页兜底）
+function showErrorCard(msg) {
+    try {
+        let card = document.getElementById('diag-error-card');
+        if (card) card.remove();
+        card = document.createElement('div');
+        card.id = 'diag-error-card';
+        card.style.cssText = 'position:fixed;left:12px;right:12px;top:20%;z-index:2147483600;background:rgba(40,12,12,.96);color:#ffb4b4;border:1px solid #e05252;border-radius:12px;padding:14px;font-size:13px;line-height:1.6;box-shadow:0 10px 30px rgba(0,0,0,.5);';
+        card.innerHTML = '<b>🖥 诊断探针 · 错误</b><div style="margin-top:8px;word-break:break-all;">' + String(msg).replace(/</g, '&lt;') + '</div>' +
+            '<div style="margin-top:10px;text-align:right;"><button style="background:#e05252;border:none;color:#fff;padding:4px 12px;border-radius:6px;">关闭</button></div>';
+        card.querySelector('button').onclick = () => card.remove();
+        document.body.appendChild(card);
+    } catch (_) {}
 }
 
 // ---------- 📱 画中画保活（双保险：音轨自动PiP + visibilitychange请求） ----------
