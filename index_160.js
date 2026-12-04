@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针 - 前端 v1.9.1
+ * [diag-probe] 诊断探针 - 前端 v1.9.2
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2. 🟢 贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3. 🖥 日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -34,6 +34,7 @@ let flushing = false;
 const pending = [];
 let consoleWin = null;
 let consoleApplyDims = null;
+let consoleClose = null;
 let consoleTimer = null;
 let consolePaused = false;
 let pipCanvas = null, pipCtx = null, pipVideo = null, pipStream = null;
@@ -163,15 +164,9 @@ function buildConsoleWindow() {
         const win = document.createElement('dialog');
         win.id = 'diag-console-win';
         win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
-        const bstyle = 'background:none;border:1px solid #556;color:#cfc;padding:2px 8px;border-radius:6px;cursor:pointer;font-size:12px;';
         win.innerHTML =
-            '<div class="dc-head" style="display:flex;align-items:center;gap:4px;padding:4px 8px;background:rgba(0,0,0,.45);cursor:move;user-select:none;flex-shrink:0;">' +
-            '<b style="color:#7ee787;font-size:10px;white-space:nowrap;flex-shrink:0;">' + (window.innerWidth <= 768 ? '🖥' : '🖥 ST 服务器日志') + '</b>' +
-            '<span style="flex:1"></span>' +
-            '<button class="dc-close" style="' + bstyle + 'color:#f99;padding:1px 5px;font-size:11px;">✕</button>' +
-            '</div>' +
-            '<pre class="dc-body" style="margin:0;padding:5px 7px;flex:1;overflow:auto;font-size:10.5px;line-height:1.32;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>' +
-            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:26px;height:26px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 45%,rgba(126,231,135,.6) 45%);border-bottom-right-radius:10px;"></div>';
+            '<pre class="dc-body" style="margin:0;padding:4px 5px;flex:1;overflow:auto;font-size:9px;line-height:1.25;white-space:pre-wrap;word-break:break-all;color:#c9d1d9;"></pre>' +
+            '<div class="dc-resize" title="拖动调整大小" style="position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 45%,rgba(126,231,135,.55) 45%);border-bottom-right-radius:10px;"></div>';
         document.body.appendChild(win);
         consoleWin = win;   // ★ 关键修复：必须登记窗口引用，否则每次点击都被误判为"创建失败"
         // 用 showModal()（iOS Safari 上最可靠的 top layer 方式），失败再退回 show()
@@ -185,7 +180,7 @@ function buildConsoleWindow() {
         win.style.display = 'flex';
         win.addEventListener('close', () => {
             clearInterval(consoleTimer); consoleTimer = null;
-            consoleWin = null; consoleApplyDims = null;
+            consoleWin = null; consoleApplyDims = null; consoleClose = null;
             try { win.remove(); } catch (_) {}
         });
         // 自检：窗口是否真的落在可视区内；若不在，立即改挂到设置面板里（那里一定看得见）
@@ -205,9 +200,7 @@ function buildConsoleWindow() {
                 }
             } catch (_) {}
         }, 120);
-        const head = win.querySelector('.dc-head');
         const body = win.querySelector('.dc-body');
-        const stat = win.querySelector('.dc-stat');
         const applyDims = () => {
             const vv = window.visualViewport;
             const vw = Math.round(vv ? vv.width : window.innerWidth);
@@ -268,28 +261,20 @@ function buildConsoleWindow() {
                 showToast('已记住这个大小');
             } catch (_) {}
         });
-        win.querySelector('.dc-close').onclick = () => {
+        const closeWin = () => {
             clearInterval(consoleTimer); consoleTimer = null;
-            consoleWin = null; consoleApplyDims = null;
+            consoleWin = null; consoleApplyDims = null; consoleClose = null;
             try { if (typeof win.close === 'function') win.close(); } catch (_) {}
             try { win.remove(); } catch (_) {}
         };
-        let drag = null;
-        head.addEventListener('pointerdown', (e) => {
-            if (e.target.tagName === 'BUTTON') return;
-            const r = win.getBoundingClientRect();
-            drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-            try { head.setPointerCapture(e.pointerId); } catch (_) {}
+        consoleClose = closeWin;
+        // 没有顶栏：双击日志区域 = 关闭（单击/滚动不受影响）
+        let lastTap = 0;
+        win.addEventListener('click', () => {
+            const t = Date.now();
+            if (t - lastTap < 350) { lastTap = 0; closeWin(); return; }
+            lastTap = t;
         });
-        head.addEventListener('pointermove', (e) => {
-            if (!drag) return;
-            const nx = Math.max(0, Math.min(window.innerWidth - 80, e.clientX - drag.dx));
-            const ny = Math.max(0, Math.min(window.innerHeight - 60, e.clientY - drag.dy));
-            win.style.left = nx + 'px';
-            win.style.top = ny + 'px';
-            win.style.right = 'auto'; win.style.bottom = 'auto';
-        });
-        head.addEventListener('pointerup', () => { drag = null; });
         async function refresh() {
             if (consolePaused || !document.body.contains(win)) return;
             try {
@@ -357,10 +342,9 @@ function toggleConsoleWindow() {
         consoleWin = null;
     }
     if (consoleWin) {
-        const btn = consoleWin.querySelector('.dc-close');
-        if (btn && typeof btn.onclick === 'function') { btn.onclick(); return; }
+        if (typeof consoleClose === 'function') { consoleClose(); return; }
         try { consoleWin.remove(); } catch (_) {}
-        consoleWin = null;
+        consoleWin = null; consoleApplyDims = null;
         return;
     }
     showToast('🖥 正在打开日志窗口…');
@@ -759,7 +743,7 @@ function buildSettingsPanel() {
             '</div>' +
             '<div class="inline-drawer-content">' +
             '<div class="diag-note">静默记录酒馆全部动作耗时与结果，用于排查卡顿。数据不含聊天内容。悬浮球可拖动、自动贴边。</div>' +
-            '<div class="diag-note">当前运行版本：<b>v1.9.1</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
+            '<div class="diag-note">当前运行版本：<b>v1.9.2</b>（若你更新了扩展但这里没变，说明更新没生效）</div>' +
             '<label>刷新间隔（毫秒）：<input id="diag_set_refresh" type="number" min="1000" max="10000" step="500" style="width:90px;"></label>' +
             '<label>控制台日志行数：<input id="diag_set_lines" type="number" min="50" max="500" step="50" style="width:90px;"></label>' +
             '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">' +
@@ -850,8 +834,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.9.1 已启动（默认更小·右下角可拖大）' });
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.9.1 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.9.2 已启动（无顶栏·纯日志·9px 字号·双击关闭）' });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.9.2 ua=' + navigator.userAgent.slice(0, 80) + ' w=' + window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + ' @' + String((ev && ev.filename) || '').split('/').pop() + ':' + (ev && ev.lineno);
