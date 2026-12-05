@@ -128,7 +128,7 @@ function sendBark(title, body, force) {
         const base = barkBase(conf.url);
         if (!base) return resolve({ ok: false, reason: 'no-url' });
         const t = Date.now();
-        if (!force && t - lastBarkAt < 4000) return resolve({ ok: false, reason: 'throttled' });
+        if (!force && t - lastBarkAt < 15000) return resolve({ ok: false, reason: 'throttled' });
         lastBarkAt = t;
         // 默认：静音、分组 st；用户在地址里写的参数优先（?sound=alarm&icon=... 会覆盖默认）
         const qs = new URLSearchParams();
@@ -150,9 +150,56 @@ function sendBark(title, body, force) {
     });
 }
 
+
+// ---- 服务端完成检测：盯 server_log.txt 的 Streaming request 起止 ----
+// 好处：完全不需要浏览器/页面活着，锁屏、杀掉 Safari 也能推送
+const WATCH = { pos: 0, inFlight: 0, lastPush: 0, abortSeen: false };
+function watchConsoleStart() {
+    try {
+        WATCH.pos = fs.existsSync(CONSOLE_PATH) ? fs.statSync(CONSOLE_PATH).size : 0;
+    } catch (_) { WATCH.pos = 0; }
+    setInterval(watchConsoleTick, 2000).unref();
+}
+function watchConsoleTick() {
+    try {
+        if (!fs.existsSync(CONSOLE_PATH)) { WATCH.pos = 0; return; }
+        const st = fs.statSync(CONSOLE_PATH);
+        if (st.size < WATCH.pos) WATCH.pos = 0;          // 日志轮转，从头发
+        if (st.size === WATCH.pos) return;
+        const fd = fs.openSync(CONSOLE_PATH, 'r');
+        const len = st.size - WATCH.pos;
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, WATCH.pos);
+        fs.closeSync(fd);
+        WATCH.pos = st.size;
+        const chunk = buf.toString('utf8');
+        const lines = chunk.split(/\r?\n/);
+        for (const line of lines) {
+            if (line.indexOf('Streaming request in progress') !== -1) {
+                WATCH.inFlight += 1;
+                WATCH.abortSeen = false;
+            } else if (line.indexOf('Streaming request finished') !== -1) {
+                WATCH.inFlight = Math.max(0, WATCH.inFlight - 1);
+                if (WATCH.inFlight === 0) {
+                    const aborted = WATCH.abortSeen || /aborted|AbortError|Fetch is aborted/i.test(chunk);
+                    if (!aborted) {
+                        const now = Date.now();
+                        if (now - WATCH.lastPush > 15000) {
+                            WATCH.lastPush = now;
+                            sendBark('✓ AI任务后台已完成', '酒馆的回复已生成完成，去看看吧', true);
+                        }
+                    }
+                }
+            } else if (/aborted|AbortError|Fetch is aborted/i.test(line)) {
+                WATCH.abortSeen = true;
+            }
+        }
+    } catch (_) {}
+}
 async function init(router) {
     const json = express.json({ limit: '2mb' });
     selfUpdate(); // 启动时后台检查更新（不阻塞）
+    watchConsoleStart(); // 服务端日志监听：不依赖浏览器判断生成完成
 
     router.post('/report', json, (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
@@ -237,7 +284,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.6.6 已加载（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.7.0 已加载（含服务端完成检测）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
