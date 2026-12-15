@@ -212,6 +212,11 @@ async function init(router) {
                 const t = it.note ? ('✓ ' + it.note) : '✓ AI任务后台已完成';
                 sendBark(t, '酒馆的回复已生成完成，去看看吧');
             }
+            // 上游接口报错（HTTP 仍是 200，只是响应内容里带了报错）→ 立刻推一条，别让人干等
+            if (it.kind === 'fail') {
+                const t = (it.sm ? ('✗ 生成失败 ' + it.sm) : '✗ 生成失败');
+                sendBark(t, it.note || '上游接口报错，别等了');
+            }
         }
         res.json({ ok: true, logged: items.length });
     });
@@ -284,7 +289,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.7.0 已加载（含服务端完成检测）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.7.1 已加载（含失败推送）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 

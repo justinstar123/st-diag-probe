@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.4
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.5
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -118,27 +118,60 @@ function flushServer() {
 
 // ---------- 静默记录：fetch 包装 ----------
 const origFetch = window.fetch;
-// 首字时间（TTFT）：克隆一份响应，只读到第一块数据就取消，不影响页面自己的流
-function measureTtft(url, res, t0) {
+// 生成类请求的旁路观察：测首字时间 + 扫响应内容识别"上游报错但 HTTP 仍是 200"的情况
+// （中转站 502/429 时，酒馆常常把错误塞进正常响应里返回，界面上只看到 200 和长时间无回复）
+function watchGenerate(url, res, t0) {
     if (url.indexOf('/chat-completions/generate') === -1) return;
     if (!res || !res.ok || !res.body || typeof res.clone !== 'function') return;
     let ct = '';
     try { ct = (res.headers && res.headers.get('content-type')) || ''; } catch (_) {}
-    const streaming = ct.indexOf('event-stream') !== -1 || ct.indexOf('stream') !== -1;
-    let clone, reader;
-    try { clone = res.clone(); reader = clone.body.getReader(); } catch (_) { return; }
-    let first = false;
+    const streaming = /event-stream|stream/i.test(ct);
+    let reader;
+    try { reader = res.clone().body.getReader(); } catch (_) { return; }
+    const dec = (typeof TextDecoder === 'function') ? new TextDecoder() : null;
+    const LIMIT = 20000;
+    let head = '', first = false, done = false;
+
+    const stop = () => { if (done) return; done = true; try { reader.cancel(); } catch (_) {} };
+
+    const judge = () => {
+        stop();
+        if (!head) return;
+        const mStatus = /status_code\s*[=:]\s*[\"']?(\d{3})/.exec(head);
+        const mErrObj = /"error"\s*:\s*(?:\{|"|\[)/.test(head) && !/"choices"\s*:/.test(head);
+        if (!mStatus && !mErrObj) return;            // 没有报错特征 → 当作正常
+        let snippet = '';
+        if (mStatus) {
+            const i = head.indexOf(mStatus[0]);
+            snippet = head.slice(i, i + 160);
+        } else {
+            const i = head.indexOf('"error"');
+            snippet = head.slice(i, i + 160);
+        }
+        snippet = snippet.replace(/\\[nrt]/g, ' ').replace(/\s+/g, ' ').replace(/["{}]/g, '').trim().slice(0, 130);
+        push({
+            t: now(), kind: 'fail',
+            ms: Math.round(performance.now() - t0),
+            sm: mStatus ? mStatus[1] : '',
+            note: snippet || '上游返回错误',
+            url: url.split('?')[0],
+        });
+    };
+
     const pump = () => {
         reader.read().then((r) => {
-            if (r.done) return;
+            if (done) return;
+            if (r.done) { done = true; judge(); return; }
             if (!first && r.value && r.value.length) {
                 first = true;
                 push({ t: now(), kind: 'ttft', ms: Math.round(performance.now() - t0), url: url.split('?')[0], note: streaming ? '流式' : '非流式' });
-                try { reader.cancel(); } catch (_) {}
-                return;
             }
-            if (!first) return pump();
-        }).catch(() => {});
+            if (dec && head.length < LIMIT) {
+                try { head += dec.decode(r.value, { stream: true }); } catch (_) {}
+            }
+            if (head.length >= LIMIT) { judge(); return; }
+            pump();
+        }).catch(() => { done = true; judge(); });
     };
     pump();
 }
@@ -153,7 +186,7 @@ window.fetch = async function (...args) {
         const res = await origFetch.apply(this, args);
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
         // 生成类请求：额外测一个"首字时间"，用来区分接口慢还是回复太长
-        try { measureTtft(url, res, t0); } catch (_) {}
+        try { watchGenerate(url, res, t0); } catch (_) {}
         // 注意：流式生成时 fetch 在"开始出字"就返回了，不能当作回复完成
         return res;
     } catch (err) {
@@ -440,6 +473,7 @@ function buildConsoleWindow() {
                             const o = JSON.parse(l);
                             if (o.kind === 'fetch') return o.t + '  ' + o.ms + 'ms  ' + o.status + '  ' + (o.url || '');
                             if (o.kind === 'ttft') return o.t + '  首字 ' + (o.ms / 1000).toFixed(2) + 's  <- 接口/线路延时' + (o.note ? '（' + o.note + '）' : '');
+                            if (o.kind === 'fail') return o.t + '  [失败] ' + (o.sm ? o.sm + ' ' : '') + (o.ms / 1000).toFixed(1) + 's  ' + (o.note || '');
                             if (o.kind === 'event') return o.t + '  [事件] ' + o.event;
                             return o.t + '  ' + (o.kind || '') + '  ' + (o.note || '');
                         } catch (_) { return l; }
@@ -976,7 +1010,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.4</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.5</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1106,7 +1140,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.4 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.5 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
