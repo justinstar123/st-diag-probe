@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.5
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.6
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -37,6 +37,7 @@ let consoleWin = null;
 let consoleApplyDims = null;
 let consoleClose = null;
 let consoleTimer = null;
+let stageTimer = null;
 let consolePaused = false;
 let pipCanvas = null, pipCtx = null, pipVideo = null, pipStream = null;
 let isPipActive = false;
@@ -118,8 +119,26 @@ function flushServer() {
 
 // ---------- 静默记录：fetch 包装 ----------
 const origFetch = window.fetch;
-// 生成类请求的旁路观察：测首字时间 + 扫响应内容识别"上游报错但 HTTP 仍是 200"的情况
-// （中转站 502/429 时，酒馆常常把错误塞进正常响应里返回，界面上只看到 200 和长时间无回复）
+// ---------- 生成阶段状态（日志窗顶部状态条用） ----------
+const GEN = { phase: 'idle', t0: 0, chars: 0, doneMs: 0, sm: '', note: '', at: 0 };
+let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
+function genPhase(p, extra) {
+    GEN.phase = p; GEN.at = Date.now();
+    if (extra) { try { Object.assign(GEN, extra); } catch (_) {} }
+}
+function genStageText() {
+    const f1 = () => (Date.now() - GEN.at) / 1000;
+    const s1 = (ms) => ((ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's');
+    if (GEN.phase === 'idle') return { txt: '空闲 · 还没发消息', col: '#5b6570' };
+    if (GEN.phase === 'sent') return { txt: '已发送 · ' + (prepActive > 0 ? '前置处理中（统计/记忆）' : '准备请求上游') + ' ' + f1().toFixed(0) + 's', col: '#8fb3d9' };
+    if (GEN.phase === 'wait') return { txt: '已请求上游 · 等待响应 ' + s1(Date.now() - GEN.t0) + (prepActive > 0 ? '（前置处理中）' : ''), col: '#d9c26a' };
+    if (GEN.phase === 'receiving') return { txt: '上游已响应 · 正在输出' + (GEN.chars ? ' 约' + GEN.chars + '字符' : '') + ' ' + s1(Date.now() - GEN.t0), col: '#6fd08c' };
+    if (GEN.phase === 'done') return { txt: '完成 · 用时 ' + s1(GEN.doneMs || (Date.now() - GEN.t0)), col: '#6fd08c' };
+    if (GEN.phase === 'fail') return { txt: '失败' + (GEN.sm ? ' ' + GEN.sm : '') + (GEN.note ? ' · ' + GEN.note : ''), col: '#e06c75' };
+    return { txt: '', col: '#5b6570' };
+}
+
+// 生成类请求的旁路观察：测首字 + 识别"上游报错但 HTTP 仍是 200" + 统计输出字符数
 function watchGenerate(url, res, t0) {
     if (url.indexOf('/chat-completions/generate') === -1) return;
     if (!res || !res.ok || !res.body || typeof res.clone !== 'function') return;
@@ -129,49 +148,56 @@ function watchGenerate(url, res, t0) {
     let reader;
     try { reader = res.clone().body.getReader(); } catch (_) { return; }
     const dec = (typeof TextDecoder === 'function') ? new TextDecoder() : null;
-    const LIMIT = 20000;
+    const LIMIT = 300000;
     let head = '', first = false, done = false;
 
     const stop = () => { if (done) return; done = true; try { reader.cancel(); } catch (_) {} };
 
-    const judge = () => {
+    const judge = (ended) => {
         stop();
         if (!head) return;
         const mStatus = /status_code\s*[=:]\s*[\"']?(\d{3})/.exec(head);
         const mErrObj = /"error"\s*:\s*(?:\{|"|\[)/.test(head) && !/"choices"\s*:/.test(head);
-        if (!mStatus && !mErrObj) return;            // 没有报错特征 → 当作正常
-        let snippet = '';
-        if (mStatus) {
-            const i = head.indexOf(mStatus[0]);
-            snippet = head.slice(i, i + 160);
-        } else {
-            const i = head.indexOf('"error"');
-            snippet = head.slice(i, i + 160);
+        if (mStatus || mErrObj) {
+            let snippet = '';
+            if (mStatus) {
+                const i = head.indexOf(mStatus[0]);
+                snippet = head.slice(i, i + 160);
+            } else {
+                const i = head.indexOf('"error"');
+                snippet = head.slice(i, i + 160);
+            }
+            snippet = snippet.replace(/\\[nrt]/g, ' ').replace(/\s+/g, ' ').replace(/["{}]/g, '').trim().slice(0, 130);
+            genPhase('fail', { sm: mStatus ? mStatus[1] : '', note: snippet.slice(0, 60), doneMs: Math.round(performance.now() - t0) });
+            push({
+                t: now(), kind: 'fail',
+                ms: Math.round(performance.now() - t0),
+                sm: mStatus ? mStatus[1] : '',
+                note: snippet || '上游返回错误',
+                url: url.split('?')[0],
+            });
+            return;
         }
-        snippet = snippet.replace(/\\[nrt]/g, ' ').replace(/\s+/g, ' ').replace(/["{}]/g, '').trim().slice(0, 130);
-        push({
-            t: now(), kind: 'fail',
-            ms: Math.round(performance.now() - t0),
-            sm: mStatus ? mStatus[1] : '',
-            note: snippet || '上游返回错误',
-            url: url.split('?')[0],
-        });
+        if (ended) genPhase('done', { doneMs: Math.round(performance.now() - t0), chars: GEN.chars });
     };
 
     const pump = () => {
         reader.read().then((r) => {
             if (done) return;
-            if (r.done) { done = true; judge(); return; }
+            if (r.done) { done = true; judge(true); return; }
             if (!first && r.value && r.value.length) {
                 first = true;
                 push({ t: now(), kind: 'ttft', ms: Math.round(performance.now() - t0), url: url.split('?')[0], note: streaming ? '流式' : '非流式' });
+                push({ t: now(), kind: 'stage', note: streaming ? '上游已响应，开始流式输出' : '上游已响应，整段返回' });
+                genPhase('receiving', { t0: t0, chars: 0 });
             }
             if (dec && head.length < LIMIT) {
                 try { head += dec.decode(r.value, { stream: true }); } catch (_) {}
+                if (first) GEN.chars = head.length;
             }
-            if (head.length >= LIMIT) { judge(); return; }
+            if (head.length >= LIMIT) { judge(false); return; }
             pump();
-        }).catch(() => { done = true; judge(); });
+        }).catch(() => { done = true; judge(true); });
     };
     pump();
 }
@@ -182,14 +208,27 @@ window.fetch = async function (...args) {
     const isApi = url && url.indexOf('/api/') !== -1 && url.indexOf('/api/plugins/diag/') === -1;
     if (!isApi) return origFetch.apply(this, args);
     const t0 = performance.now();
+    const isGen = url.indexOf('/chat-completions/generate') !== -1;
+    const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
+    if (isPrep) prepActive++;
+    if (isGen) {
+        genPhase('wait', { t0: t0, chars: 0, doneMs: 0, sm: '', note: '' });
+        try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' }); } catch (_) {}
+    }
     try {
         const res = await origFetch.apply(this, args);
+        if (isPrep) prepActive = Math.max(0, prepActive - 1);
+        if (isGen && res.status !== 200) {
+            genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
+        }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
-        // 生成类请求：额外测一个"首字时间"，用来区分接口慢还是回复太长
+        // 生成类请求：旁路观察（首字 / 报错 / 字数）
         try { watchGenerate(url, res, t0); } catch (_) {}
         // 注意：流式生成时 fetch 在"开始出字"就返回了，不能当作回复完成
         return res;
     } catch (err) {
+        if (isPrep) prepActive = Math.max(0, prepActive - 1);
+        if (isGen) genPhase('fail', { sm: 'NETWORK', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: 'NETWORK_ERR', method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
         throw err;
     }
@@ -212,7 +251,10 @@ function hookEvents() {
         const ev = ctx.event_types || {};
         ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'GENERATION_STARTED', 'GENERATION_ENDED',
          'GENERATION_STOPPED', 'CHAT_CHANGED', 'SETTINGS_UPDATED'].forEach(name => {
-            if (ev[name]) es.on(ev[name], () => push({ t: now(), kind: 'event', event: name }));
+            if (ev[name]) es.on(ev[name], () => {
+                push({ t: now(), kind: 'event', event: name });
+                if (name === 'MESSAGE_SENT') genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+            });
         });
         // 回复完成 → 画中画绿勾 + Bark 推送
         if (ev.GENERATION_ENDED) {
@@ -267,6 +309,10 @@ function buildConsoleWindow() {
             '<div class="dc-tabs" style="display:flex;justify-content:flex-end;gap:5px;padding:2px 5px 2px 28px;background:rgba(0,0,0,.35);font-size:9px;flex-shrink:0;z-index:2;">'+
             '<span class="dc-tab" data-tab="log" style="cursor:pointer;padding:1px 6px;border-radius:4px;">事件</span>'+
             '<span class="dc-tab" data-tab="console" style="cursor:pointer;padding:1px 6px;border-radius:4px;">控制台</span>'+
+            '</div>'+
+            '<div class="dc-stage" style="display:flex;align-items:center;gap:5px;padding:2px 6px;background:rgba(26,36,30,.85);font-size:9px;color:#c3d0c8;flex-shrink:0;z-index:2;">'+
+            '<span class="dc-stage-dot" style="width:5px;height:5px;border-radius:50%;background:#5b6570;display:inline-block;flex-shrink:0;"></span>'+
+            '<span class="dc-stage-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">空闲</span>'+
             '</div>'+
             '<div class="dc-bodywrap" style="position:relative;flex:1;overflow:hidden;">'+
             '<pre class="dc-body" style="position:absolute;left:0;top:0;width:182%;height:182%;transform:scale(0.55);transform-origin:0 0;margin:0;padding:2px 3px;overflow:auto;font-size:8px;line-height:1.2;white-space:pre-wrap;word-break:break-all;color:#b9c2cc;-webkit-text-size-adjust:100%;text-size-adjust:100%;"></pre>'+
@@ -328,6 +374,20 @@ function buildConsoleWindow() {
             refresh();
         }));
         paintTabs();
+        const stageEl = win.querySelector('.dc-stage-text');
+        const stageDot = win.querySelector('.dc-stage-dot');
+        const paintStage = () => {
+            try {
+                // 完成/失败状态显示 5 分钟后自动回落到空闲，免得一直挂着旧结果
+                if ((GEN.phase === 'done' || GEN.phase === 'fail') && Date.now() - GEN.at > 300000) genPhase('idle', {});
+                const st = genStageText();
+                if (stageEl && stageEl.textContent !== st.txt) stageEl.textContent = st.txt;
+                if (stageDot) stageDot.style.background = st.col;
+            } catch (_) {}
+        };
+        paintStage();
+        clearInterval(stageTimer);
+        stageTimer = setInterval(paintStage, 400);
         const applyDims = () => {
             const vv = window.visualViewport;
             const vw = Math.round(vv ? vv.width : window.innerWidth);
@@ -442,6 +502,7 @@ function buildConsoleWindow() {
         }, { passive: false });
         const closeWin = (openPip) => {
             clearInterval(consoleTimer); consoleTimer = null;
+            clearInterval(stageTimer); stageTimer = null;
             consoleWin = null; consoleApplyDims = null; consoleClose = null;
             try { if (typeof win.close === 'function') win.close(); } catch (_) {}
             try { win.remove(); } catch (_) {}
@@ -475,6 +536,8 @@ function buildConsoleWindow() {
                             if (o.kind === 'ttft') return o.t + '  首字 ' + (o.ms / 1000).toFixed(2) + 's  <- 接口/线路延时' + (o.note ? '（' + o.note + '）' : '');
                             if (o.kind === 'fail') return o.t + '  [失败] ' + (o.sm ? o.sm + ' ' : '') + (o.ms / 1000).toFixed(1) + 's  ' + (o.note || '');
                             if (o.kind === 'event') return o.t + '  [事件] ' + o.event;
+                            if (o.kind === 'stage') return o.t + '  [阶段] ' + (o.note || '');
+                            if (o.kind === 'srv') return o.t + '  [服务端] ' + (o.note || '');
                             return o.t + '  ' + (o.kind || '') + '  ' + (o.note || '');
                         } catch (_) { return l; }
                     }).join('\n');
@@ -1010,7 +1073,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.5</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.6</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1140,7 +1203,7 @@ function boot() {
         }
     } catch (_) {}
     push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.5 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.6 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);

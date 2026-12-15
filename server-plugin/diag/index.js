@@ -160,6 +160,9 @@ function watchConsoleStart() {
     } catch (_) { WATCH.pos = 0; }
     setInterval(watchConsoleTick, 2000).unref();
 }
+function hhmmss() {
+    try { return new Date().toTimeString().slice(0, 8); } catch (_) { return ''; }
+}
 function watchConsoleTick() {
     try {
         if (!fs.existsSync(CONSOLE_PATH)) { WATCH.pos = 0; return; }
@@ -178,8 +181,10 @@ function watchConsoleTick() {
             if (line.indexOf('Streaming request in progress') !== -1) {
                 WATCH.inFlight += 1;
                 WATCH.abortSeen = false;
+                appendLine({ t: hhmmss(), kind: 'srv', note: '上游已响应，开始流式输出' });
             } else if (line.indexOf('Streaming request finished') !== -1) {
                 WATCH.inFlight = Math.max(0, WATCH.inFlight - 1);
+                appendLine({ t: hhmmss(), kind: 'srv', note: '流式输出结束' });
                 if (WATCH.inFlight === 0) {
                     const aborted = WATCH.abortSeen || /aborted|AbortError|Fetch is aborted/i.test(chunk);
                     if (!aborted) {
@@ -190,6 +195,14 @@ function watchConsoleTick() {
                         }
                     }
                 }
+            } else if (line.indexOf('Streaming request failed with status') !== -1) {
+                // 上游报错：ST 不会打印 finished，计数要一起减，否则后面永远等不到"全部结束"
+                WATCH.inFlight = Math.max(0, WATCH.inFlight - 1);
+                const m = /failed with status (\d{3})/.exec(line);
+                const code = m ? m[1] : '';
+                const detail = line.replace(/^.*?:\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+                appendLine({ t: hhmmss(), kind: 'srv', note: '上游报错 ' + code + ' ' + detail });
+                sendBark('✗ 生成失败' + (code ? ' ' + code : ''), detail || '上游接口报错，别等了');
             } else if (/aborted|AbortError|Fetch is aborted/i.test(line)) {
                 WATCH.abortSeen = true;
             }
@@ -289,7 +302,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.7.1 已加载（含失败推送）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.7.2 已加载（含阶段时间线+失败推送）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 
