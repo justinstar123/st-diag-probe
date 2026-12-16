@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.29
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.30
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -122,7 +122,7 @@ function flushServer() {
 // ---------- 静默记录：fetch 包装 ----------
 const origFetch = window.fetch;
 // ---------- 生成阶段状态（日志窗顶部状态条用） ----------
-const GEN = { phase: 'idle', t0: 0, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', at: 0, stat: null };
+const GEN = { phase: 'idle', t0: 0, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', at: 0, stat: null, roundNo: 0 };
 let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
 let genInFlight = 0;  // 等待响应头的生成请求数
 let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
@@ -166,11 +166,19 @@ function genPhase(p, extra) {
     const old = GEN.phase;
     GEN.phase = p; GEN.at = Date.now();
     if (extra) { try { Object.assign(GEN, extra); } catch (_) {} }
+    if (p === 'sent') { GEN.roundNo = 0; GEN.tl = []; }
     if (old !== p) {
-        if (!GEN.tl || p === 'sent') GEN.tl = [];
+        if (!GEN.tl) GEN.tl = [];
         const m = { sent: '已发送', wait: '请求上游', receiving: '上游已响应', generated: '已生成', done: '完成', fail: '失败' };
         if (m[p]) {
-            try { GEN.tl.push({ t: now(), n: m[p] }); if (GEN.tl.length > 8) GEN.tl.shift(); } catch (_) {}
+            let lbl = m[p];
+            const rn = GEN.roundNo || 0;
+            if (rn > 1 && (p === 'wait' || p === 'receiving' || p === 'generated' || p === 'fail')) lbl = '第' + rn + '轮·' + lbl;
+            if (p === 'done') {
+                const n = (GEN.reply && GEN.reply.rounds && GEN.reply.rounds.length) || 0;
+                if (n > 1) lbl = '完成（共' + n + '轮）';
+            }
+            try { GEN.tl.push({ t: now(), n: lbl }); if (GEN.tl.length > 8) GEN.tl.shift(); } catch (_) {}
         }
     }
 }
@@ -190,17 +198,19 @@ function genStageText() {
     const elAll = (t) => (REPLY.active && REPLY.startWall && REPLY.startWall <= Date.now())
         ? Math.max(0, Date.now() - REPLY.startWall)
         : el(t);
+    // 多轮请求（百宝库二轮/三轮…）在状态文案后面标出当前轮到第几轮
+    const rt = (GEN.roundNo > 1 && (GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated')) ? ' · 第' + GEN.roundNo + '轮' : '';
     if (GEN.phase === 'idle') return { txt: '空闲', col: col };
     if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(elAll(GEN.at)), col: col };
-    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(elAll(GEN.t0)), col: col };
+    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(elAll(GEN.t0)) + rt, col: col };
     if (GEN.phase === 'receiving') {
         const tEl = s1(elAll(GEN.t0));
         const fc = (n) => (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n));
-        if ((GEN.chars || 0) > 0) return { txt: '输出中 ' + fc(GEN.chars) + '字 ' + tEl, col: col };
+        if ((GEN.chars || 0) > 0) return { txt: '输出中 ' + fc(GEN.chars) + '字 ' + tEl + rt, col: col };
         // 不再区分"等首字/思考中"：酒馆可能把原生思维链过滤掉，统一显示上游已响应、等待正文输出
-        return { txt: '上游已响应 等待输出 ' + tEl, col: col };
+        return { txt: '上游已响应 等待输出 ' + tEl + rt, col: col };
     }
-    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(elAll(GEN.t0)), col: col };
+    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(elAll(GEN.t0)) + rt, col: col };
     if (GEN.phase === 'done') {
         const rep = GEN.reply;
         // 多轮（百宝库拆成多段请求）：整体耗时 + 主生成（第一段，通常对应酒馆消息上的那个秒数）
@@ -593,15 +603,18 @@ window.fetch = async function (...args) {
         cancelDone();
         // 整体回复计时：用户发送（MESSAGE_SENT）为起点；没有 MESSAGE_SENT（如滑动重生成）就以下载请求发出为起点
         try {
-            const staleReply = REPLY.active && REPLY.rounds.length > 0 && REPLY.rounds.every(r => r && r.ms > 0) && (Date.now() - REPLY.lastBusyPerf > 120000);
+            // 注意：两边都用 performance.now 比较，别拿 Date.now - lastBusyPerf（基准不同会导致永远 > 120000，第二轮被误判为新回复而重置整体计时）
+            const staleReply = REPLY.active && REPLY.rounds.length > 0 && REPLY.rounds.every(r => r && r.ms > 0) && (t0 - REPLY.lastBusyPerf > 120000);
             if (!REPLY.active || staleReply) { replyBegin(t0, tWall); GEN.reply = null; }
             myRound = { startPerf: t0, startWall: tWall, ms: 0, outTok: 0, actual: false, speed: 0, frames: 0, inTok: 0, seq: mySeq };
             REPLY.rounds.push(myRound);
+            myRound.no = REPLY.rounds.length;
             REPLY.lastBusyPerf = t0;
         } catch (_) {}
         // 注意：阶段计时统一用墙钟 Date.now()，t0 是 performance.now() 只用于算耗时 ms，不能塞给 GEN.t0
-        genPhase('wait', { t0: tWall, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', stat: null });
-        try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' }); } catch (_) {}
+        const rn = (myRound && myRound.no) || 1;
+        genPhase('wait', { roundNo: rn, t0: tWall, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', stat: null });
+        try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' + (rn > 1 ? '（第' + rn + '轮请求）' : '') }); } catch (_) {}
     }
     try {
         const res = await origFetch.apply(this, args);
@@ -700,7 +713,7 @@ function hookEvents() {
                     cancelDone();
                     // 整体回复计时从"用户发送"开始（百宝库多轮请求都算在同一次回复里）
                     try { replyBegin(performance.now(), Date.now()); GEN.reply = null; } catch (_) {}
-                    genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                    genPhase('sent', { roundNo: 0, t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STARTED') {
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
                     cancelDone();
@@ -708,7 +721,7 @@ function hookEvents() {
                     // 只有刚由用户发送触发，或本轮本来就在进行中，才显示"准备中"；否则保持原状态（空闲）
                     const freshSend = Date.now() - lastUserSentAt < 30000;
                     const active = (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving');
-                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving' && (freshSend || active)) genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving' && (freshSend || active)) genPhase('sent', { roundNo: 0, t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STOPPED') {
                     genStoppedAt = Date.now();
                     genForceFinish(true);   // 已停止：别继续挂着"等上游/输出中"，也不算完成
@@ -1622,7 +1635,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.29</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.30</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1866,8 +1879,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.29 已启动（进行中计时改为整次回复连续累计：第二轮请求不再重置等上游/输出中秒数）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.29 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.30 已启动（多轮请求标注：进行中状态/阶段记录显示「第N轮」，并修复 staleReply 时钟混用导致第二轮重置整体计时的 bug）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.30 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
