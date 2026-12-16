@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.16
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.17
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -20,7 +20,7 @@ const KEY = 'diag6666';
 const SERVER_LATEST = '1.7.5';   // 后端最新版本（面板对比显示"最新/有新版"）
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console' };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console', logFont: 'auto' };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -36,6 +36,7 @@ const pending = [];
 let pushTimer = null;
 let consoleWin = null;
 let consoleApplyDims = null;
+let consoleApplyFont = null;
 let consoleClose = null;
 let consoleTimer = null;
 let stageTimer = null;
@@ -443,7 +444,7 @@ function buildConsoleWindow() {
         win.style.display = 'flex';
         win.addEventListener('close', () => {
             clearInterval(consoleTimer); consoleTimer = null;
-            consoleWin = null; consoleApplyDims = null; consoleClose = null;
+            consoleWin = null; consoleApplyDims = null; consoleApplyFont = null; consoleClose = null;
             try { win.remove(); } catch (_) {}
         });
         // 自检：窗口是否真的落在可视区内；若不在，立即改挂到设置面板里（那里一定看得见）
@@ -469,6 +470,43 @@ function buildConsoleWindow() {
             } catch (_) {}
         }, 120);
         const body = win.querySelector('.dc-body');
+        // 悬浮窗字号：手机沿用整体缩放（绕开 Safari 最小字号），PC 端正常字号不再缩到看不清
+        const applyLogFont = () => {
+            try {
+                const mobile = window.innerWidth <= 768;
+                const mode = cfg().logFont || 'auto';
+                const tabsEl = win.querySelector('.dc-tabs');
+                const stageBar = win.querySelector('.dc-stage');
+                if (mobile) {
+                    const presets = { s: [8, 0.55], m: [9, 0.65], l: [10, 0.78] };
+                    const key = (mode === 'auto') ? 's' : ((presets[mode] ? mode : 's'));
+                    const fp = presets[key][0], sc = presets[key][1];
+                    body.style.fontSize = fp + 'px';
+                    body.style.lineHeight = '1.25';
+                    body.style.transform = 'scale(' + sc + ')';
+                    body.style.transformOrigin = '0 0';
+                    body.style.width = (100 / sc).toFixed(2) + '%';
+                    body.style.height = (100 / sc).toFixed(2) + '%';
+                    body.style.padding = '2px 3px';
+                    if (tabsEl) tabsEl.style.fontSize = '9px';
+                    if (stageBar) stageBar.style.fontSize = '10px';
+                } else {
+                    const presets = { s: 10, m: 12, l: 15 };
+                    const key = (mode === 'auto') ? 'm' : ((presets[mode] ? mode : 'm'));
+                    const fp = presets[key];
+                    body.style.fontSize = fp + 'px';
+                    body.style.lineHeight = '1.45';
+                    body.style.transform = 'none';
+                    body.style.width = '100%';
+                    body.style.height = '100%';
+                    body.style.padding = '4px 6px';
+                    if (tabsEl) tabsEl.style.fontSize = Math.max(11, fp - 1) + 'px';
+                    if (stageBar) stageBar.style.fontSize = Math.max(11, fp) + 'px';
+                }
+            } catch (_) {}
+        };
+        applyLogFont();
+        consoleApplyFont = applyLogFont;
         let winTab = cfg().winTab === 'log' ? 'log' : 'console';
         const tabEls = Array.from(win.querySelectorAll('.dc-tab'));
         const paintTabs = () => tabEls.forEach(t => {
@@ -534,7 +572,7 @@ function buildConsoleWindow() {
         };
         applyDims();
         consoleApplyDims = applyDims;
-        const onRs = () => { try { if (document.body.contains(win)) applyDims(); } catch (_) {} };
+        const onRs = () => { try { if (document.body.contains(win)) { applyDims(); applyLogFont(); } } catch (_) {} };
         window.addEventListener('resize', onRs);
         try { if (window.visualViewport) window.visualViewport.addEventListener('resize', onRs); } catch (_) {}
         // 右下角拖拽调大小（松手记住，下次沿用）
@@ -613,7 +651,7 @@ function buildConsoleWindow() {
         const closeWin = (openPip) => {
             clearInterval(consoleTimer); consoleTimer = null;
             clearInterval(stageTimer); stageTimer = null;
-            consoleWin = null; consoleApplyDims = null; consoleClose = null;
+            consoleWin = null; consoleApplyDims = null; consoleApplyFont = null; consoleClose = null;
             try { if (typeof win.close === 'function') win.close(); } catch (_) {}
             try { win.remove(); } catch (_) {}
             // 画中画开关为开：关窗时顺手进入画中画，后台继续看日志；为关则彻底停掉
@@ -1173,7 +1211,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.16</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.17</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1181,6 +1219,7 @@ function buildSettingsPanel() {
             row('窗口大小', '<select id="diag_set_winsize" class="diag-sel"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('刷新间隔', '<input id="diag_set_refresh" class="diag-num" type="number" min="1000" max="10000" step="500"><span class="diag-mini">ms</span>') +
             row('日志行数', '<input id="diag_set_lines" class="diag-num" type="number" min="50" max="500" step="50">') +
+            row('悬浮窗字号', '<select id="diag_set_logfont" class="diag-sel"><option value="auto">自动</option><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('Bark 地址', '<input id="diag_set_bark" class="diag-text" type="text" placeholder="https://api.day.app/你的KEY">') +
             '<div class="diag-note" style="margin:-2px 0 4px;">地址后可加参数，只改链接即可：?sound=none 静音、?icon=https://图片 换图标、?level=passive 不亮屏</div>' +
             row('Bark 推送', '<button id="diag_set_bark_save" class="menu_button">保存并测试</button><span id="diag_set_bark_state" class="diag-mini">检测中…</span>') +
@@ -1250,6 +1289,15 @@ function buildSettingsPanel() {
         const ln = $('diag_set_lines'); ln.value = c.consoleLines;
         rf.addEventListener('change', () => { c.refreshMs = Math.max(1000, Number(rf.value) || 2500); save(); });
         ln.addEventListener('change', () => { c.consoleLines = Math.max(50, Number(ln.value) || 150); save(); });
+
+        const lfSel = $('diag_set_logfont');
+        if (lfSel) {
+            lfSel.value = cfg().logFont || 'auto';
+            lfSel.onchange = () => {
+                const cc = cfg(); cc.logFont = lfSel.value; save();
+                try { if (consoleApplyFont) consoleApplyFont(); } catch (_) {}
+            };
+        }
 
         const bk = $('diag_set_bark');
         const bks = $('diag_set_bark_state');
@@ -1347,8 +1395,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.16 已启动（服务端状态显示后端版本号并标最新/有新版）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.16 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.17 已启动（悬浮窗字号：PC 端正常字号，手机保持缩放，可调 自动/小/中/大）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.17 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
