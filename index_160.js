@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.26
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.27
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -1618,7 +1618,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.26</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.27</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1668,20 +1668,43 @@ function buildSettingsPanel() {
 
         const rstBtn = $('diag_set_restart');
         const rstState = $('diag_set_restart_state');
+        let rstTimer = null;
+        const startRestartCountdown = () => {
+            if (rstTimer) { try { clearInterval(rstTimer); } catch (_) {} rstTimer = null; }
+            let n = 15;
+            const tick = () => {
+                if (n > 0) {
+                    rstState.textContent = '已触发·' + n + '秒后刷新';
+                    n--;
+                } else {
+                    try { clearInterval(rstTimer); } catch (_) {} rstTimer = null;
+                    rstState.textContent = '已重启·请刷新页面';
+                    rstBtn.disabled = false;
+                    rstBtn.dataset.busy = '';
+                }
+            };
+            tick();
+            rstTimer = setInterval(tick, 1000);
+        };
         rstBtn.onclick = () => {
             if (rstBtn.dataset.busy === '1') return;
             rstBtn.dataset.busy = '1';
+            rstBtn.disabled = true;
             rstState.textContent = '触发中…';
             window.fetch(`/api/plugins/diag/restart?key=${KEY}`)
                 .then(r => r.json())
                 .then(j => {
-                    rstState.textContent = (j && j.ok) ? '已触发·15秒后刷新' : '失败·需后端v1.7.4';
+                    if (j && j.ok) startRestartCountdown();
+                    else {
+                        rstState.textContent = '失败·需后端v1.7.4';
+                        rstBtn.disabled = false;
+                        rstBtn.dataset.busy = '';
+                    }
                 })
                 .catch(() => {
-                    // 后端已经开始重启时，这条请求可能来不及返回
-                    rstState.textContent = '重启中·稍后刷新';
+                    // 后端已经开始重启时，这条请求可能来不及返回：照样走倒计时
+                    startRestartCountdown();
                 });
-            setTimeout(() => { rstBtn.dataset.busy = ''; }, 10000);
         };
 
         const wsz = $('diag_set_winsize');
@@ -1839,8 +1862,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.26 已启动（修复服务端版本比较：后端版本比面板已知最新更高时不再误报有新1.7.5，改为显示比面板新/最新）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.26 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.27 已启动（重启按钮状态加 15 秒倒计时：已触发·N秒后刷新→已重启·请刷新页面）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.27 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
