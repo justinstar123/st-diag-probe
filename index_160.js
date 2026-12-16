@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.30
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.31
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -53,6 +53,64 @@ let audioCtx = null;
 const now = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 const consoleUrl = () => `/api/plugins/diag/console?lines=${cfg().consoleLines}&key=${KEY}`;
 const eventLogUrl = () => `/api/plugins/diag/log?limit=${Math.min(500, cfg().consoleLines)}&key=${KEY}`;
+
+// ---------- 调用方插件识别 ----------
+// 在 fetch 入口抓调用栈，栈里出现 /scripts/extensions/third-party/<目录>/ 就说明是哪个前端插件发起的生成请求
+let EXT_NAMES = {};
+try { EXT_NAMES = JSON.parse(localStorage.getItem('diag_ext_names_v2') || '{}') || {}; } catch (_) { EXT_NAMES = {}; }
+const EXT_NAMES_BUILTIN = {
+    'ST-BaiBai-Book': '柏宝书',
+    'ST-BaiBai-Image': '柏宝绘',
+    'ST-BaiBai-Image-R3': '柏宝绘·二创冬雪版',
+    'ST-BaiBai-Tools': '柏宝箱',
+    'JS-Slash-Runner': '酒馆助手',
+    'Burnt-chicken-wings': '焦香鸡翅'
+};
+Object.keys(EXT_NAMES_BUILTIN).forEach(k => { if (!EXT_NAMES[k]) EXT_NAMES[k] = EXT_NAMES_BUILTIN[k]; });
+function loadExtNames() {
+    try {
+        const p = (typeof origFetch === 'function' ? origFetch : window.fetch)('/api/extensions/discover', { method: 'GET' })
+            .then(r => r.json())
+            .then(list => {
+                if (!Array.isArray(list)) return;
+                const jobs = [];
+                for (const it of list) {
+                    const nm = (it && it.name) ? String(it.name) : '';
+                    if (nm.indexOf('third-party/') !== 0) continue;
+                    const folder = nm.slice('third-party/'.length);
+                    if (!folder) continue;
+                    const u = '/scripts/extensions/third-party/' + folder.split('/').map(encodeURIComponent).join('/') + '/manifest.json';
+                    jobs.push(((typeof origFetch === 'function' ? origFetch : window.fetch)(u, { method: 'GET' })
+                        .then(r => r.json())
+                        .then(m => { if (m && m.display_name) EXT_NAMES[folder] = String(m.display_name); })
+                        .catch(() => {})));
+                }
+                return Promise.all(jobs);
+            })
+            .then(() => { try { localStorage.setItem('diag_ext_names_v2', JSON.stringify(EXT_NAMES)); } catch (_) {} })
+            .catch(() => {});
+        return p;
+    } catch (_) {}
+}
+function pickGenCaller(stack) {
+    try {
+        const lines = String(stack || '').split('\n');
+        let hasOther = false;
+        for (const ln of lines) {
+            if (!ln || ln.indexOf('index_160.js') !== -1 || ln.indexOf('/st-diag-probe/') !== -1) continue;
+            if (!/https?:\/\/|@|\bat /.test(ln)) continue;
+            hasOther = true;
+            const m = /\/scripts\/extensions\/third-party\/([^\/:?#\s)]+)/.exec(ln);
+            if (m) {
+                let folder = m[1];
+                try { folder = decodeURIComponent(folder); } catch (_) {}
+                return EXT_NAMES[folder] || folder;
+            }
+        }
+        // 栈里只有酒馆本体脚本（script.js 等），没有第三方插件
+        return hasOther ? '酒馆本体' : '';
+    } catch (_) { return ''; }
+}
 
 // ---------- 本地持久化 ----------
 function lsRead() {
@@ -122,7 +180,7 @@ function flushServer() {
 // ---------- 静默记录：fetch 包装 ----------
 const origFetch = window.fetch;
 // ---------- 生成阶段状态（日志窗顶部状态条用） ----------
-const GEN = { phase: 'idle', t0: 0, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', at: 0, stat: null, roundNo: 0 };
+const GEN = { phase: 'idle', t0: 0, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', at: 0, stat: null, roundNo: 0, caller: '' };
 let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
 let genInFlight = 0;  // 等待响应头的生成请求数
 let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
@@ -173,10 +231,14 @@ function genPhase(p, extra) {
         if (m[p]) {
             let lbl = m[p];
             const rn = GEN.roundNo || 0;
-            if (rn > 1 && (p === 'wait' || p === 'receiving' || p === 'generated' || p === 'fail')) lbl = '第' + rn + '轮·' + lbl;
+            const cn = (rn > 1 && GEN.caller) ? '（' + GEN.caller + '）' : '';
+            if (rn > 1 && (p === 'wait' || p === 'receiving' || p === 'generated' || p === 'fail')) lbl = '第' + rn + '轮' + cn + '·' + lbl;
             if (p === 'done') {
-                const n = (GEN.reply && GEN.reply.rounds && GEN.reply.rounds.length) || 0;
-                if (n > 1) lbl = '完成（共' + n + '轮）';
+                const rs = (GEN.reply && GEN.reply.rounds) || [];
+                if (rs.length > 1) {
+                    const cs = Array.from(new Set(rs.map(r => r && r.caller).filter(Boolean)));
+                    lbl = '完成（共' + rs.length + '轮' + (cs.length ? '·' + cs.join('/') : '') + '）';
+                }
             }
             try { GEN.tl.push({ t: now(), n: lbl }); if (GEN.tl.length > 8) GEN.tl.shift(); } catch (_) {}
         }
@@ -199,7 +261,8 @@ function genStageText() {
         ? Math.max(0, Date.now() - REPLY.startWall)
         : el(t);
     // 多轮请求（百宝库二轮/三轮…）在状态文案后面标出当前轮到第几轮
-    const rt = (GEN.roundNo > 1 && (GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated')) ? ' · 第' + GEN.roundNo + '轮' : '';
+    const rt = (GEN.roundNo > 1 && (GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated'))
+        ? ' · 第' + GEN.roundNo + '轮' + (GEN.caller ? '（' + GEN.caller + '）' : '') : '';
     if (GEN.phase === 'idle') return { txt: '空闲', col: col };
     if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(elAll(GEN.at)), col: col };
     if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(elAll(GEN.t0)) + rt, col: col };
@@ -593,6 +656,8 @@ window.fetch = async function (...args) {
     const t0 = performance.now();
     const tWall = Date.now();
     const isGen = url.indexOf('/chat-completions/generate') !== -1;
+    let genCaller = '';
+    if (isGen) { try { genCaller = pickGenCaller(new Error().stack); } catch (_) {} }
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
     let mySeq = 0, myRound = null;
@@ -606,15 +671,15 @@ window.fetch = async function (...args) {
             // 注意：两边都用 performance.now 比较，别拿 Date.now - lastBusyPerf（基准不同会导致永远 > 120000，第二轮被误判为新回复而重置整体计时）
             const staleReply = REPLY.active && REPLY.rounds.length > 0 && REPLY.rounds.every(r => r && r.ms > 0) && (t0 - REPLY.lastBusyPerf > 120000);
             if (!REPLY.active || staleReply) { replyBegin(t0, tWall); GEN.reply = null; }
-            myRound = { startPerf: t0, startWall: tWall, ms: 0, outTok: 0, actual: false, speed: 0, frames: 0, inTok: 0, seq: mySeq };
+            myRound = { startPerf: t0, startWall: tWall, ms: 0, outTok: 0, actual: false, speed: 0, frames: 0, inTok: 0, seq: mySeq, caller: genCaller };
             REPLY.rounds.push(myRound);
             myRound.no = REPLY.rounds.length;
             REPLY.lastBusyPerf = t0;
         } catch (_) {}
         // 注意：阶段计时统一用墙钟 Date.now()，t0 是 performance.now() 只用于算耗时 ms，不能塞给 GEN.t0
         const rn = (myRound && myRound.no) || 1;
-        genPhase('wait', { roundNo: rn, t0: tWall, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', stat: null });
-        try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' + (rn > 1 ? '（第' + rn + '轮请求）' : '') }); } catch (_) {}
+        genPhase('wait', { roundNo: rn, caller: genCaller, t0: tWall, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', stat: null });
+        try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' + (rn > 1 ? '（第' + rn + '轮请求' + (genCaller ? '·' + genCaller : '') + '）' : '') }); } catch (_) {}
     }
     try {
         const res = await origFetch.apply(this, args);
@@ -713,7 +778,7 @@ function hookEvents() {
                     cancelDone();
                     // 整体回复计时从"用户发送"开始（百宝库多轮请求都算在同一次回复里）
                     try { replyBegin(performance.now(), Date.now()); GEN.reply = null; } catch (_) {}
-                    genPhase('sent', { roundNo: 0, t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                    genPhase('sent', { roundNo: 0, caller: '', t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STARTED') {
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
                     cancelDone();
@@ -721,7 +786,7 @@ function hookEvents() {
                     // 只有刚由用户发送触发，或本轮本来就在进行中，才显示"准备中"；否则保持原状态（空闲）
                     const freshSend = Date.now() - lastUserSentAt < 30000;
                     const active = (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving');
-                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving' && (freshSend || active)) genPhase('sent', { roundNo: 0, t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving' && (freshSend || active)) genPhase('sent', { roundNo: 0, caller: '', t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STOPPED') {
                     genStoppedAt = Date.now();
                     genForceFinish(true);   // 已停止：别继续挂着"等上游/输出中"，也不算完成
@@ -1273,7 +1338,11 @@ function drawPipCanvas() {
         show.forEach((e, i) => {
             const on = (i === show.length - 1);
             pipCtx.fillStyle = on ? col : '#7d8791';
-            pipCtx.fillText(e.t + '  ' + e.n, 16, y);
+            const label = e.t + '  ' + e.n;
+            pipCtx.font = '13px monospace';
+            if (pipCtx.measureText(label).width > w - 32) pipCtx.font = '11px monospace';
+            else if (pipCtx.measureText(label).width > w - 32) pipCtx.font = '10px monospace';
+            pipCtx.fillText(label, 16, y);
             y += 17;
         });
     }
@@ -1635,7 +1704,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.30</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.31</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1879,8 +1948,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.30 已启动（多轮请求标注：进行中状态/阶段记录显示「第N轮」，并修复 staleReply 时钟混用导致第二轮重置整体计时的 bug）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.30 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.31 已启动（第N轮标注调用插件名：抓生成请求调用栈识别第三方插件，显示「第2轮（柏宝书）」）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.31 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
@@ -1894,6 +1963,7 @@ function boot() {
             window.__diagLastErr = m;
         });
     } catch (_) {}
+    try { loadExtNames(); } catch (_) {}
     hookEvents();
     detectServer();
     setInterval(() => { if (serverMode !== true) detectServer(); }, 30000);
