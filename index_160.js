@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.12
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.13
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -870,27 +870,6 @@ function drawPipCanvas() {
     pipCtx.font = '11px monospace';
     pipCtx.fillText(isPipActive ? '画中画运行中 · 每秒刷新' : '画中画未激活', 12, h - 7);
 
-    // 回复完成：绿色对勾横幅（显示 20 秒）
-    if (Date.now() < pipDoneUntil) {
-        const bh = 50;
-        const btop = h - 24 - bh;
-        const cy = btop + bh / 2;
-        pipCtx.fillStyle = 'rgba(12,48,22,.96)';
-        pipCtx.fillRect(0, btop, w, bh);
-        pipCtx.strokeStyle = '#3fb950';
-        pipCtx.lineWidth = 5;
-        pipCtx.beginPath();
-        pipCtx.arc(38, cy, 15, 0, Math.PI * 2);
-        pipCtx.stroke();
-        pipCtx.beginPath();
-        pipCtx.moveTo(30, cy);
-        pipCtx.lineTo(36, cy + 6);
-        pipCtx.lineTo(47, cy - 6);
-        pipCtx.stroke();
-        pipCtx.fillStyle = '#7ee787';
-        pipCtx.font = 'bold 16px monospace';
-        pipCtx.fillText('回复好了', 64, cy + 6);
-    }
 }
 function applyPipDims() {
     if (!pipCanvas) return;
@@ -1205,7 +1184,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.12</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.13</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1334,8 +1313,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.12 已启动（画中画宽度360不变、高度640→320减半）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.12 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.13 已启动（画中画移除绿色对勾横幅）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.13 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
