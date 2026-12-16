@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.17
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.18
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -1179,20 +1179,54 @@ function injectStyles() {
     const st = document.createElement('style');
     st.id = 'diag-probe-style';
     st.textContent = [
-        '.diag-settings-block label{display:flex;align-items:center;gap:8px;margin:6px 0;}',
-        '.diag-settings-block .diag-note{opacity:.7;font-size:12px;margin:4px 0;}',
-        '.diag-settings-block button{cursor:pointer;}',
-        '.diag-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 2px;border-bottom:1px solid rgba(255,255,255,.07);}',
-        '.diag-row .diag-name{flex:1;font-size:13px;}',
-        '.diag-row .diag-ctrl{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:nowrap;flex:0 0 auto;}',
-        '.diag-row .diag-ctrl button,.diag-row .diag-ctrl .menu_button{flex:0 0 auto !important;width:auto !important;min-width:max-content !important;white-space:nowrap !important;word-break:keep-all;writing-mode:horizontal-tb;line-height:1.3;padding:4px 10px;background-image:none !important;}',
-        '.diag-row .diag-ctrl .diag-mini{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px;}',
-        '.diag-sw{min-width:54px;padding:3px 10px;border-radius:12px;border:1px solid #555;background:#2a2c31;color:#bbb;font-size:12px;cursor:pointer;}',
-        '.diag-sw.on{background:#2e7d32;border-color:#3fb950;color:#fff;}',
-        '.diag-sel{min-width:128px;padding:3px 6px;border-radius:6px;border:1px solid #555;background:#1b1c20;color:#ddd;font-size:12px;}',
-        '.diag-num{width:82px;padding:3px 6px;border-radius:6px;border:1px solid #555;background:#1b1c20;color:#ddd;font-size:12px;}',
-        '.diag-text{width:180px;max-width:46vw;padding:4px 6px;border-radius:6px;border:1px solid #555;background:#1b1c20;color:#ddd;font-size:12px;}',
-        '.diag-mini{font-size:11px;opacity:.85;}',
+        /* ===== 设置面板统一设计规范（PC/手机自适应，跟随明暗主题） ===== */
+        '#diag-settings-block{--dg-bg:rgba(128,136,148,.10);--dg-bg-h:rgba(128,136,148,.18);--dg-bd:rgba(128,136,148,.38);--dg-accent:#2e7d32;--dg-radius:8px;}',
+        '#diag-settings-block *{box-sizing:border-box;}',
+        '#diag-settings-block .diag-note{font-size:11px;line-height:1.55;opacity:.65;margin:0 0 4px;}',
+        '#diag-settings-block .diag-note b{font-weight:600;}',
+        '#diag-settings-block .diag-row{display:grid;grid-template-columns:86px minmax(0,1fr);align-items:center;column-gap:10px;min-height:40px;padding:5px 2px;border-bottom:1px solid rgba(128,136,148,.16);}',
+        '#diag-settings-block .diag-row:last-child{border-bottom:none;}',
+        '#diag-settings-block .diag-name{font-size:12.5px;font-weight:500;line-height:1.3;white-space:nowrap;opacity:.9;}',
+        '#diag-settings-block .diag-ctrl{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0;flex-wrap:nowrap;}',
+        /* 选择框 / 数字框 / 文本框：统一 30px 高、圆角、边框、背景，宽度一致对齐 */
+        '#diag-settings-block .diag-sel,#diag-settings-block .diag-num,#diag-settings-block .diag-text{height:30px;width:100%;max-width:210px;margin:0;padding:0 9px;border-radius:8px;border:1px solid var(--dg-bd) !important;background:var(--dg-bg) !important;background-image:none !important;color:inherit !important;font-size:12px;font-family:inherit;line-height:1.2;box-shadow:none !important;text-shadow:none !important;outline:none;transition:border-color .15s,background .15s;}',
+        '#diag-settings-block .diag-sel:focus,#diag-settings-block .diag-num:focus,#diag-settings-block .diag-text:focus{border-color:#4c9a57 !important;background:var(--dg-bg-h) !important;}',
+        '#diag-settings-block select.diag-sel{padding-right:6px;-webkit-appearance:menulist;appearance:auto;}',
+        '#diag-settings-block .diag-num{text-align:right;-moz-appearance:textfield;}',
+        '#diag-settings-block input[type=number]::-webkit-inner-spin-button,#diag-settings-block input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}',
+        '#diag-settings-block .diag-unit{display:flex;align-items:center;position:relative;width:100%;max-width:210px;flex:0 0 auto;}',
+        '#diag-settings-block .diag-unit .diag-num{padding-right:26px;}',
+        '#diag-settings-block .diag-unit-txt{position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:10px;opacity:.55;pointer-events:none;line-height:1;}',
+        /* 开关：与其他控件同高同圆角，开关态绿色 */
+        '#diag-settings-block .diag-sw{width:66px;height:30px;padding:0;border-radius:15px;border:1px solid var(--dg-bd) !important;background:var(--dg-bg) !important;color:inherit !important;font-size:12px;font-weight:600;font-family:inherit;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:none !important;text-shadow:none !important;flex:0 0 auto;transition:background .15s,border-color .15s;}',
+        '#diag-settings-block .diag-sw:hover{background:var(--dg-bg-h) !important;}',
+        '#diag-settings-block .diag-sw.on{background:var(--dg-accent) !important;border-color:var(--dg-accent) !important;color:#fff !important;}',
+        /* 按钮：统一高度和圆角，主操作绿色，次操作中性 */
+        '#diag-settings-block .diag-btn{height:30px;min-width:66px;padding:0 12px;border-radius:8px;border:1px solid var(--dg-bd) !important;background:var(--dg-bg) !important;background-image:none !important;color:inherit !important;font-size:12px;font-weight:500;font-family:inherit;line-height:1;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:4px;cursor:pointer;box-shadow:none !important;text-shadow:none !important;flex:0 0 auto;transition:background .15s,border-color .15s,transform .06s,filter .15s;}',
+        '#diag-settings-block .diag-btn:hover{background:var(--dg-bg-h) !important;}',
+        '#diag-settings-block .diag-btn:active{transform:translateY(1px);}',
+        '#diag-settings-block .diag-btn-primary{background:var(--dg-accent) !important;border-color:var(--dg-accent) !important;color:#fff !important;}',
+        '#diag-settings-block .diag-btn-primary:hover{background:var(--dg-accent) !important;filter:brightness(1.12);}',
+        '#diag-settings-block .diag-btn-group{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex:0 0 auto;}',
+        /* 状态文字：小号单行省略；服务端状态带彩色圆点，文字跟随主题色 */
+        '#diag-settings-block .diag-mini{font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right;opacity:.72;min-width:0;}',
+        '#diag-settings-block .diag-ctrl .diag-mini:empty{display:none;}',
+        '#diag-settings-block .diag-state{flex:1;font-weight:500;opacity:.88;}',
+        '#diag-settings-block .diag-state::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#8b949e;margin-right:5px;vertical-align:middle;position:relative;top:-1px;}',
+        '#diag-settings-block .diag-state.ok::before{background:#3fb950;}',
+        '#diag-settings-block .diag-state.warn::before{background:#d29922;}',
+        '#diag-settings-block .diag-state.err::before{background:#f85149;}',
+        /* 手机端：控件加高方便点按，并占满右侧列 */
+        '@media (max-width:768px){',
+        '#diag-settings-block .diag-row{grid-template-columns:74px minmax(0,1fr);column-gap:8px;min-height:46px;padding:6px 2px;}',
+        '#diag-settings-block .diag-name{font-size:12px;}',
+        '#diag-settings-block .diag-sel,#diag-settings-block .diag-num,#diag-settings-block .diag-text{max-width:100%;height:34px;font-size:12.5px;}',
+        '#diag-settings-block .diag-unit{max-width:100%;}',
+        '#diag-settings-block .diag-unit .diag-num{padding-right:28px;}',
+        '#diag-settings-block .diag-sw{width:72px;height:34px;border-radius:17px;font-size:12.5px;}',
+        '#diag-settings-block .diag-btn{height:34px;min-width:70px;padding:0 14px;font-size:12.5px;}',
+        '#diag-settings-block .diag-mini{font-size:11px;}',
+        '}',
         'dialog#diag-console-win[open]{display:flex !important;color:#c9d1d9;}',
         'dialog#diag-console-win::backdrop{background:rgba(0,0,0,.35);}',
     ].join('\n');
@@ -1211,20 +1245,19 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.17</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.18</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
-            row('重启酒馆', '<button id="diag_set_restart" class="menu_button">重启</button><span id="diag_set_restart_state" class="diag-mini"></span>') +
+            row('重启酒馆', '<span id="diag_set_restart_state" class="diag-mini"></span><button id="diag_set_restart" class="diag-btn diag-btn-primary">重启</button>') +
             row('窗口大小', '<select id="diag_set_winsize" class="diag-sel"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
-            row('刷新间隔', '<input id="diag_set_refresh" class="diag-num" type="number" min="1000" max="10000" step="500"><span class="diag-mini">ms</span>') +
+            row('刷新间隔', '<span class="diag-unit"><input id="diag_set_refresh" class="diag-num" type="number" min="1000" max="10000" step="500"><span class="diag-unit-txt">ms</span></span>') +
             row('日志行数', '<input id="diag_set_lines" class="diag-num" type="number" min="50" max="500" step="50">') +
             row('悬浮窗字号', '<select id="diag_set_logfont" class="diag-sel"><option value="auto">自动</option><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('Bark 地址', '<input id="diag_set_bark" class="diag-text" type="text" placeholder="https://api.day.app/你的KEY">') +
-            '<div class="diag-note" style="margin:-2px 0 4px;">地址后可加参数，只改链接即可：?sound=none 静音、?icon=https://图片 换图标、?level=passive 不亮屏</div>' +
-            row('Bark 推送', '<button id="diag_set_bark_save" class="menu_button">保存并测试</button><span id="diag_set_bark_state" class="diag-mini">检测中…</span>') +
-            row('服务端', '<span id="diag_set_server" class="diag-mini">检测中…</span>') +
-            row('日志数据', '<button id="diag_set_export" class="menu_button">导出</button><button id="diag_set_clear" class="menu_button">清空</button>') +
+            row('Bark 推送', '<span id="diag_set_bark_state" class="diag-mini">检测中…</span><button id="diag_set_bark_save" class="diag-btn diag-btn-primary">保存并测试</button>') +
+            row('服务端', '<span id="diag_set_server" class="diag-mini diag-state">检测中…</span>') +
+            row('日志数据', '<span class="diag-btn-group"><button id="diag_set_export" class="diag-btn">导出</button><button id="diag_set_clear" class="diag-btn">清空</button></span>') +
             '</div></div>';
         host.appendChild(block);
         const $ = (id) => block.querySelector('#'+ id);
@@ -1340,9 +1373,10 @@ function buildSettingsPanel() {
         const paintServer = (v) => {
             const el = $('diag_set_server');
             if (!el) return;
-            if (!v) { el.textContent = '已连接 · 版本未知(建议更新到 v' + SERVER_LATEST + ')'; el.style.color = '#e3b341'; return; }
-            if (v === SERVER_LATEST) { el.textContent = '已连接 · 后端 v' + v + '（最新）'; el.style.color = '#3fb950'; }
-            else { el.textContent = '已连接 · 后端 v' + v + '（有新版 v' + SERVER_LATEST + '）'; el.style.color = '#e3b341'; }
+            el.style.color = '';
+            if (!v) { el.className = 'diag-mini diag-state warn'; el.textContent = '已连接 · 版本未知（最新 v' + SERVER_LATEST + '）'; return; }
+            if (v === SERVER_LATEST) { el.className = 'diag-mini diag-state ok'; el.textContent = '已连接 · v' + v + '（最新）'; }
+            else { el.className = 'diag-mini diag-state warn'; el.textContent = '已连接 · v' + v + '（有新 ' + SERVER_LATEST + '）'; }
         };
         window.fetch(`/api/plugins/diag/status?key=${KEY}`, { method: 'GET' })
             .then(res => { if (!res.ok) throw new Error('not ok'); return res.json(); })
@@ -1363,7 +1397,7 @@ function buildSettingsPanel() {
             })
             .catch(() => {
                 const el = $('diag_set_server');
-                if (el) { el.textContent = '未连接'; el.style.color = '#e06c75'; }
+                if (el) { el.className = 'diag-mini diag-state err'; el.textContent = '未连接'; }
             });
 
         setInterval(() => { try { syncWin(); syncPip(); syncOrb(); } catch (_) {} }, 1200);
@@ -1395,8 +1429,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.17 已启动（悬浮窗字号：PC 端正常字号，手机保持缩放，可调 自动/小/中/大）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.17 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.18 已启动（设置面板 UI 统一规范：等高控件/对齐栅格/主次按钮/状态圆点，适配 PC 与手机）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.18 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
