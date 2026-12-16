@@ -60,7 +60,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.5';
+const SERVER_VERSION = '1.7.6';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -156,7 +156,7 @@ function sendBark(title, body, force) {
 
 // ---- 服务端完成检测：盯 server_log.txt 的 Streaming request 起止 ----
 // 好处：完全不需要浏览器/页面活着，锁屏、杀掉 Safari 也能推送
-const WATCH = { pos: 0, pending: '', inflight: [], lastPush: 0, abortSeen: false, doneTimer: null };
+const WATCH = { pos: 0, pending: '', inflight: [], lastPush: 0, abortSeen: false, doneTimer: null, lastAliveAt: 0, lastDoneBarkAt: 0 };
 function watchConsoleStart() {
     try {
         WATCH.pos = fs.existsSync(CONSOLE_PATH) ? fs.statSync(CONSOLE_PATH).size : 0;
@@ -177,8 +177,13 @@ function scheduleDoneBark() {
         WATCH.doneTimer = null;
         if (WATCH.inflight.length) return;
         const now = Date.now();
+        // 页面还活着（25 秒内有心跳）：完成推送交给前端在"真正写入聊天"后发，避免抢跑/与前端重复
+        if (now - WATCH.lastAliveAt < 25000) return;
+        // 同一次完成已经推过（前端或上一轮服务端）：不重复推
+        if (now - WATCH.lastDoneBarkAt < 120000) return;
         if (now - WATCH.lastPush < 15000) return;
         WATCH.lastPush = now;
+        WATCH.lastDoneBarkAt = now;
         sendBark('✓ AI任务后台已完成', '酒馆的回复已生成完成，去看看吧', true);
     }, 7000);
     try { if (WATCH.doneTimer.unref) WATCH.doneTimer.unref(); } catch (_) {}
@@ -245,13 +250,22 @@ async function init(router) {
     router.post('/report', json, (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
         const items = Array.isArray(req.body && req.body.items) ? req.body.items : [];
+        WATCH.lastAliveAt = Date.now();   // 前端有上报也算在线
         for (const it of items) {
             if (!it || typeof it !== 'object') continue;
             appendLine(it);
-            // AI 回复生成完成 → 手机 Bark 推送
-            if (it.kind === 'event' && it.event === 'GENERATION_ENDED') {
-                const t = it.note ? ('✓ ' + it.note) : '✓ AI任务后台已完成';
-                sendBark(t, '酒馆的回复已生成完成，去看看吧');
+            // AI 回复真正完成 → 手机 Bark 推送
+            // 只认前端 notifyDone 发的"带标记"的完成事件（bark:true 或旧版 note='AI任务后台已完成'），
+            // ST 每轮结束的普通 GENERATION_ENDED 事件不再推送（否则一轮多推/与前端重复）
+            if (it.kind === 'event' && it.event === 'GENERATION_ENDED' && (it.bark === true || it.note === 'AI任务后台已完成')) {
+                const nowP = Date.now();
+                const gs = Number(it.genStart) || 0;
+                // 同一次生成，服务端(页面不在线时)已经推过 → 前端补来的完成事件不再重复推
+                if (!(gs && WATCH.lastDoneBarkAt && WATCH.lastDoneBarkAt >= gs)) {
+                    WATCH.lastDoneBarkAt = nowP;
+                    const t = it.note ? ('✓ ' + it.note) : '✓ AI任务后台已完成';
+                    sendBark(t, '酒馆的回复已生成完成，去看看吧');
+                }
             }
             // 上游接口报错（HTTP 仍是 200，只是响应内容里带了报错）→ 立刻推一条，别让人干等
             if (it.kind === 'fail') {
@@ -280,6 +294,15 @@ async function init(router) {
         }
         res.json({ ok: true, configured: !!base, base, result });
     });
+
+    // 前端在线心跳：页面活着时每 10 秒打一次，后端据此把"完成推送"交给前端（防抢跑/防重复）
+    const doAlive = (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        WATCH.lastAliveAt = Date.now();
+        res.json({ ok: true, server_version: SERVER_VERSION });
+    };
+    router.get('/alive', doAlive);
+    router.post('/alive', doAlive);
 
     router.get('/log', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
