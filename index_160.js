@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.11
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.12
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -760,9 +760,9 @@ function showErrorCard(msg) {
 function ensurePipMedia() {
     if (pipCanvas && pipVideo) return;
     pipCanvas = document.createElement('canvas');
-    // 画中画固定横屏 16:9：高度比原来的竖屏 360x640 矮一半左右，不占屏幕竖空间
-    pipCanvas.width = 640;
-    pipCanvas.height = 360;
+    // 画中画固定 360x320：宽度和原来竖屏一致，高度从 640 减半到 320
+    pipCanvas.width = 360;
+    pipCanvas.height = 320;
     pipCtx = pipCanvas.getContext('2d');
     pipVideo = document.createElement('video');
     // 参照 Mini-Loader：静音 + 纯画面，不混音轨（带声音反而更容易被系统当音频播掉）
@@ -802,7 +802,7 @@ function wrapLines(ctx, text, x, y, maxW, lineH, maxLines) {
 }
 function drawPipCanvas() {
     if (!pipCtx) return;
-    const w = pipCanvas.width, h = pipCanvas.height;
+    const w = pipCanvas.width, h = pipCanvas.height;   // 360 x 320
     pipCtx.fillStyle = '#0a0e14';
     pipCtx.fillRect(0, 0, w, h);
 
@@ -813,89 +813,89 @@ function drawPipCanvas() {
 
     // 顶部标题 + 闪烁点
     pipCtx.fillStyle = '#7ee787';
-    pipCtx.font = 'bold 16px monospace';
-    pipCtx.fillText('ST 生成状态', 14, 26);
+    pipCtx.font = 'bold 15px monospace';
+    pipCtx.fillText('ST 生成状态', 12, 22);
     if (Math.floor(Date.now() / 600) % 2 === 0) {
         pipCtx.fillStyle = col;
         pipCtx.beginPath();
-        pipCtx.arc(w - 22, 21, 6, 0, Math.PI * 2);
+        pipCtx.arc(w - 20, 18, 5, 0, Math.PI * 2);
         pipCtx.fill();
     }
     pipCtx.strokeStyle = 'rgba(126,231,135,.35)';
     pipCtx.lineWidth = 1;
-    pipCtx.beginPath(); pipCtx.moveTo(12, 36); pipCtx.lineTo(w - 12, 36); pipCtx.stroke();
+    pipCtx.beginPath(); pipCtx.moveTo(12, 32); pipCtx.lineTo(w - 12, 32); pipCtx.stroke();
 
-    // 主状态：大圆点 + 大字
-    const top = 46;
+    // 主状态：大圆点 + 大字（最多两行）
     pipCtx.fillStyle = col;
     pipCtx.beginPath();
-    pipCtx.arc(24, top + 15, 9, 0, Math.PI * 2);
+    pipCtx.arc(22, 54, 8, 0, Math.PI * 2);
     pipCtx.fill();
-    pipCtx.font = 'bold 19px monospace';
-    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 50, 24, 2);
+    pipCtx.font = 'bold 18px monospace';
+    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 46, 22, 2);
     pipCtx.fillStyle = (GEN.phase === 'idle') ? '#8b949e' : (GEN.phase === 'fail' ? '#ff9a9a' : '#e6edf3');
-    mainLines.forEach((l, i) => pipCtx.fillText(l, 42, top + 22 + i * 24));
-    let y = top + 22 + mainLines.length * 24 + 6;
+    mainLines.forEach((l, i) => pipCtx.fillText(l, 40, 60 + i * 22));
+    let y = 60 + (mainLines.length - 1) * 22 + 12;
 
     // 分隔
     pipCtx.strokeStyle = 'rgba(126,231,135,.18)';
     pipCtx.beginPath(); pipCtx.moveTo(12, y); pipCtx.lineTo(w - 12, y); pipCtx.stroke();
-    y += 20;
+    y += 19;
 
-    // 阶段时间线（紧凑：最多显示 3 条）
+    // 阶段记录（紧凑：按可用高度最多 4 条）
     pipCtx.fillStyle = '#8b949e';
     pipCtx.font = '12px monospace';
     pipCtx.fillText('阶段记录', 14, y);
-    y += 16;
+    y += 17;
     const tl = GEN.tl || [];
     pipCtx.font = '13px monospace';
     if (!tl.length) {
         pipCtx.fillStyle = '#5b6570';
-        pipCtx.fillText('还没有发送过消息', 18, y);
+        pipCtx.fillText('还没有发送过消息', 16, y);
     } else {
-        const maxShow = 3;
+        const footerTop = h - 24;
+        const maxShow = Math.max(1, Math.min(4, Math.floor((footerTop - 6 - y) / 17) + 1));
         const show = tl.slice(-maxShow);
         show.forEach((e, i) => {
             const on = (i === show.length - 1);
             pipCtx.fillStyle = on ? col : '#7d8791';
-            pipCtx.fillText(e.t + '  ' + e.n, 18, y);
+            pipCtx.fillText(e.t + '  ' + e.n, 16, y);
             y += 17;
         });
     }
 
     // 底部状态条
     pipCtx.fillStyle = 'rgba(0,0,0,.5)';
-    pipCtx.fillRect(0, h - 26, w, 26);
+    pipCtx.fillRect(0, h - 24, w, 24);
     pipCtx.fillStyle = '#7ee787';
     pipCtx.font = '11px monospace';
-    pipCtx.fillText(isPipActive ? '画中画运行中 · 每秒刷新' : '画中画未激活', 14, h - 8);
+    pipCtx.fillText(isPipActive ? '画中画运行中 · 每秒刷新' : '画中画未激活', 12, h - 7);
 
     // 回复完成：绿色对勾横幅（显示 20 秒）
     if (Date.now() < pipDoneUntil) {
-        const bh = 54;
-        const btop = h - 26 - bh;
+        const bh = 50;
+        const btop = h - 24 - bh;
         const cy = btop + bh / 2;
         pipCtx.fillStyle = 'rgba(12,48,22,.96)';
         pipCtx.fillRect(0, btop, w, bh);
         pipCtx.strokeStyle = '#3fb950';
         pipCtx.lineWidth = 5;
         pipCtx.beginPath();
-        pipCtx.arc(42, cy, 17, 0, Math.PI * 2);
+        pipCtx.arc(38, cy, 15, 0, Math.PI * 2);
         pipCtx.stroke();
         pipCtx.beginPath();
-        pipCtx.moveTo(33, cy);
-        pipCtx.lineTo(40, cy + 7);
-        pipCtx.lineTo(52, cy - 7);
+        pipCtx.moveTo(30, cy);
+        pipCtx.lineTo(36, cy + 6);
+        pipCtx.lineTo(47, cy - 6);
         pipCtx.stroke();
         pipCtx.fillStyle = '#7ee787';
-        pipCtx.font = 'bold 17px monospace';
-        pipCtx.fillText('回复好了', 70, cy + 6);
+        pipCtx.font = 'bold 16px monospace';
+        pipCtx.fillText('回复好了', 64, cy + 6);
     }
 }
 function applyPipDims() {
     if (!pipCanvas) return;
-    pipCanvas.width = 640;
-    pipCanvas.height = 360;
+    pipCanvas.width = 360;
+    pipCanvas.height = 320;
     drawPipCanvas();
 }
 function updatePipText() {
@@ -1205,7 +1205,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.11</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.12</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1334,8 +1334,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.11 已启动（画中画改为横屏640x360紧凑布局，高度减半）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.11 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.12 已启动（画中画宽度360不变、高度640→320减半）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.12 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
