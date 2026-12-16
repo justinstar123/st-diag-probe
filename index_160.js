@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.10
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.11
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -19,7 +19,7 @@ const LS_MAX = 2000;
 const KEY = 'diag6666';
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'v', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console' };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console' };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -760,9 +760,9 @@ function showErrorCard(msg) {
 function ensurePipMedia() {
     if (pipCanvas && pipVideo) return;
     pipCanvas = document.createElement('canvas');
-    const pipV = (cfg().pipOrient !== 'h');
-    pipCanvas.width = pipV ? 360 : 640;
-    pipCanvas.height = pipV ? 640 : 360;
+    // 画中画固定横屏 16:9：高度比原来的竖屏 360x640 矮一半左右，不占屏幕竖空间
+    pipCanvas.width = 640;
+    pipCanvas.height = 360;
     pipCtx = pipCanvas.getContext('2d');
     pipVideo = document.createElement('video');
     // 参照 Mini-Loader：静音 + 纯画面，不混音轨（带声音反而更容易被系统当音频播掉）
@@ -803,7 +803,6 @@ function wrapLines(ctx, text, x, y, maxW, lineH, maxLines) {
 function drawPipCanvas() {
     if (!pipCtx) return;
     const w = pipCanvas.width, h = pipCanvas.height;
-    const vertical = h >= w;
     pipCtx.fillStyle = '#0a0e14';
     pipCtx.fillRect(0, 0, w, h);
 
@@ -814,7 +813,7 @@ function drawPipCanvas() {
 
     // 顶部标题 + 闪烁点
     pipCtx.fillStyle = '#7ee787';
-    pipCtx.font = 'bold ' + (vertical ? 17 : 15) + 'px monospace';
+    pipCtx.font = 'bold 16px monospace';
     pipCtx.fillText('ST 生成状态', 14, 26);
     if (Math.floor(Date.now() / 600) % 2 === 0) {
         pipCtx.fillStyle = col;
@@ -826,36 +825,35 @@ function drawPipCanvas() {
     pipCtx.lineWidth = 1;
     pipCtx.beginPath(); pipCtx.moveTo(12, 36); pipCtx.lineTo(w - 12, 36); pipCtx.stroke();
 
-    // 主状态：大圆点 + 大字（自动折行）
+    // 主状态：大圆点 + 大字
     const top = 46;
     pipCtx.fillStyle = col;
     pipCtx.beginPath();
     pipCtx.arc(24, top + 15, 9, 0, Math.PI * 2);
     pipCtx.fill();
-    pipCtx.font = 'bold ' + (vertical ? 19 : 17) + 'px monospace';
-    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 50, 24, 4);
+    pipCtx.font = 'bold 19px monospace';
+    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 50, 24, 2);
     pipCtx.fillStyle = (GEN.phase === 'idle') ? '#8b949e' : (GEN.phase === 'fail' ? '#ff9a9a' : '#e6edf3');
-    mainLines.forEach((l, i) => pipCtx.fillText(l, 42, top + 21 + i * 24));
-    let y = top + 21 + mainLines.length * 24 + 8;
+    mainLines.forEach((l, i) => pipCtx.fillText(l, 42, top + 22 + i * 24));
+    let y = top + 22 + mainLines.length * 24 + 6;
 
     // 分隔
     pipCtx.strokeStyle = 'rgba(126,231,135,.18)';
     pipCtx.beginPath(); pipCtx.moveTo(12, y); pipCtx.lineTo(w - 12, y); pipCtx.stroke();
     y += 20;
 
-    // 阶段时间线（最近几条）
+    // 阶段时间线（紧凑：最多显示 3 条）
     pipCtx.fillStyle = '#8b949e';
     pipCtx.font = '12px monospace';
     pipCtx.fillText('阶段记录', 14, y);
     y += 16;
     const tl = GEN.tl || [];
-    pipCtx.font = (vertical ? 13 : 13) + 'px monospace';
+    pipCtx.font = '13px monospace';
     if (!tl.length) {
         pipCtx.fillStyle = '#5b6570';
         pipCtx.fillText('还没有发送过消息', 18, y);
-        y += 16;
     } else {
-        const maxShow = Math.max(3, Math.floor((h - 34 - y) / 17) - 1);
+        const maxShow = 3;
         const show = tl.slice(-maxShow);
         show.forEach((e, i) => {
             const on = (i === show.length - 1);
@@ -874,7 +872,7 @@ function drawPipCanvas() {
 
     // 回复完成：绿色对勾横幅（显示 20 秒）
     if (Date.now() < pipDoneUntil) {
-        const bh = 58;
+        const bh = 54;
         const btop = h - 26 - bh;
         const cy = btop + bh / 2;
         pipCtx.fillStyle = 'rgba(12,48,22,.96)';
@@ -896,9 +894,8 @@ function drawPipCanvas() {
 }
 function applyPipDims() {
     if (!pipCanvas) return;
-    const v = (cfg().pipOrient !== 'h');
-    pipCanvas.width = v ? 360 : 640;
-    pipCanvas.height = v ? 640 : 360;
+    pipCanvas.width = 640;
+    pipCanvas.height = 360;
     drawPipCanvas();
 }
 function updatePipText() {
@@ -1208,7 +1205,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.10</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.11</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1337,8 +1334,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.10 已启动（错误码识别扩展至401/403/404/400/429/5xx及文字推理）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.10 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.11 已启动（画中画改为横屏640x360紧凑布局，高度减半）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.11 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
