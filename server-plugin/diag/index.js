@@ -153,21 +153,38 @@ function sendBark(title, body, force) {
 
 // ---- 服务端完成检测：盯 server_log.txt 的 Streaming request 起止 ----
 // 好处：完全不需要浏览器/页面活着，锁屏、杀掉 Safari 也能推送
-const WATCH = { pos: 0, inFlight: 0, lastPush: 0, abortSeen: false };
+const WATCH = { pos: 0, pending: '', inflight: [], lastPush: 0, abortSeen: false, doneTimer: null };
 function watchConsoleStart() {
     try {
         WATCH.pos = fs.existsSync(CONSOLE_PATH) ? fs.statSync(CONSOLE_PATH).size : 0;
     } catch (_) { WATCH.pos = 0; }
+    WATCH.pending = '';
     setInterval(watchConsoleTick, 2000).unref();
 }
 function hhmmss() {
     try { return new Date().toTimeString().slice(0, 8); } catch (_) { return ''; }
 }
+// 完成通知也做"静默确认"：流式结束后等 7 秒，期间若又冒出新的流式请求（百宝库分段续写）就取消
+function cancelDoneBark() {
+    if (WATCH.doneTimer) { try { clearTimeout(WATCH.doneTimer); } catch (_) {} WATCH.doneTimer = null; }
+}
+function scheduleDoneBark() {
+    cancelDoneBark();
+    WATCH.doneTimer = setTimeout(() => {
+        WATCH.doneTimer = null;
+        if (WATCH.inflight.length) return;
+        const now = Date.now();
+        if (now - WATCH.lastPush < 15000) return;
+        WATCH.lastPush = now;
+        sendBark('✓ AI任务后台已完成', '酒馆的回复已生成完成，去看看吧', true);
+    }, 7000);
+    try { if (WATCH.doneTimer.unref) WATCH.doneTimer.unref(); } catch (_) {}
+}
 function watchConsoleTick() {
     try {
-        if (!fs.existsSync(CONSOLE_PATH)) { WATCH.pos = 0; return; }
+        if (!fs.existsSync(CONSOLE_PATH)) { WATCH.pos = 0; WATCH.pending = ''; return; }
         const st = fs.statSync(CONSOLE_PATH);
-        if (st.size < WATCH.pos) WATCH.pos = 0;          // 日志轮转，从头发
+        if (st.size < WATCH.pos) { WATCH.pos = 0; WATCH.pending = ''; }   // 日志轮转，从头发
         if (st.size === WATCH.pos) return;
         const fd = fs.openSync(CONSOLE_PATH, 'r');
         const len = st.size - WATCH.pos;
@@ -175,29 +192,34 @@ function watchConsoleTick() {
         fs.readSync(fd, buf, 0, len, WATCH.pos);
         fs.closeSync(fd);
         WATCH.pos = st.size;
-        const chunk = buf.toString('utf8');
-        const lines = chunk.split(/\r?\n/);
+        // 只处理"到换行为止"的完整行；末尾半行留到下次再拼（否则刚好被截断的关键字会永远漏掉）
+        let text = WATCH.pending + buf.toString('utf8');
+        const cut = text.lastIndexOf('\n');
+        if (cut === -1) {
+            if (text.length > 200000) text = text.slice(-200000);
+            WATCH.pending = text;
+            return;
+        }
+        WATCH.pending = text.slice(cut + 1);
+        if (WATCH.pending.length > 200000) WATCH.pending = WATCH.pending.slice(-200000);
+        const lines = text.slice(0, cut).split(/\r?\n/);
         for (const line of lines) {
             if (line.indexOf('Streaming request in progress') !== -1) {
-                WATCH.inFlight += 1;
+                WATCH.inflight.push(Date.now());
                 WATCH.abortSeen = false;
+                cancelDoneBark();   // 新一轮来了，之前的"完成"不算
                 appendLine({ t: hhmmss(), kind: 'srv', note: '上游已响应，开始流式输出' });
             } else if (line.indexOf('Streaming request finished') !== -1) {
-                WATCH.inFlight = Math.max(0, WATCH.inFlight - 1);
+                if (WATCH.inflight.length) WATCH.inflight.shift();
                 appendLine({ t: hhmmss(), kind: 'srv', note: '流式输出结束' });
-                if (WATCH.inFlight === 0) {
-                    const aborted = WATCH.abortSeen || /aborted|AbortError|Fetch is aborted/i.test(chunk);
-                    if (!aborted) {
-                        const now = Date.now();
-                        if (now - WATCH.lastPush > 15000) {
-                            WATCH.lastPush = now;
-                            sendBark('✓ AI任务后台已完成', '酒馆的回复已生成完成，去看看吧', true);
-                        }
-                    }
+                if (WATCH.inflight.length === 0) {
+                    const aborted = WATCH.abortSeen || /aborted|AbortError|Fetch is aborted/i.test(line);
+                    if (!aborted) scheduleDoneBark();
                 }
             } else if (line.indexOf('Streaming request failed with status') !== -1) {
                 // 上游报错：ST 不会打印 finished，计数要一起减，否则后面永远等不到"全部结束"
-                WATCH.inFlight = Math.max(0, WATCH.inFlight - 1);
+                if (WATCH.inflight.length) WATCH.inflight.shift();
+                cancelDoneBark();
                 const m = /failed with status (\d{3})/.exec(line);
                 const code = m ? m[1] : '';
                 const detail = line.replace(/^.*?:\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 140);
@@ -207,6 +229,9 @@ function watchConsoleTick() {
                 WATCH.abortSeen = true;
             }
         }
+        // 兜底：某些异常结束永远不会有 finished，超 15 分钟的进行中记录自动作废
+        const nowT = Date.now();
+        if (WATCH.inflight.length) WATCH.inflight = WATCH.inflight.filter(t => nowT - t < 900000);
     } catch (_) {}
 }
 async function init(router) {
@@ -302,7 +327,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.7.2 已加载（含阶段时间线+失败推送）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.7.3 已加载（含阶段时间线+失败推送+完成静默确认）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
     return Promise.resolve();
 }
 

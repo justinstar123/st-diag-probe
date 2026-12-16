@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.7
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.8
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -122,13 +122,36 @@ const origFetch = window.fetch;
 // ---------- 生成阶段状态（日志窗顶部状态条用） ----------
 const GEN = { phase: 'idle', t0: 0, chars: 0, doneMs: 0, sm: '', note: '', at: 0 };
 let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
+let genInFlight = 0;  // 正在飞的生成请求数
+let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
+let doneTimer = null; // 完成确认的静默计时器
+const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
+
+// 候选完成：先等 6 秒看会不会又开一轮（百宝库自动续写时每轮之间只隔 0~1 秒）
+function candidateDone(src) {
+    try {
+        const nowT = Date.now();
+        if ((src === 'ended' || src === 'ui-stop') && nowT - genStoppedAt < DONE_QUIET_MS) return; // 被中断的不算完成
+        if (genInFlight > 0) return;                 // 还有请求在飞，先不算
+        clearTimeout(doneTimer);
+        doneTimer = setTimeout(() => {
+            doneTimer = null;
+            if (genInFlight > 0) return;
+            if (Date.now() - genStoppedAt < DONE_QUIET_MS && src !== 'message') return;
+            notifyDone('quiet:' + src);
+        }, DONE_QUIET_MS);
+    } catch (_) {}
+}
+function cancelDone() {
+    if (doneTimer) { try { clearTimeout(doneTimer); } catch (_) {} doneTimer = null; }
+}
 function genPhase(p, extra) {
     const old = GEN.phase;
     GEN.phase = p; GEN.at = Date.now();
     if (extra) { try { Object.assign(GEN, extra); } catch (_) {} }
     if (old !== p) {
         if (!GEN.tl || p === 'sent') GEN.tl = [];
-        const m = { sent: '已发送', wait: '请求上游', receiving: '上游已响应', done: '完成', fail: '失败' };
+        const m = { sent: '已发送', wait: '请求上游', receiving: '上游已响应', generated: '已生成', done: '完成', fail: '失败' };
         if (m[p]) {
             try { GEN.tl.push({ t: now(), n: m[p] }); if (GEN.tl.length > 8) GEN.tl.shift(); } catch (_) {}
         }
@@ -141,6 +164,7 @@ function genStageText() {
     if (GEN.phase === 'sent') return { txt: '已发送 · ' + (prepActive > 0 ? '前置处理中（统计/记忆）' : '准备请求上游') + ' ' + f1().toFixed(0) + 's', col: '#8fb3d9' };
     if (GEN.phase === 'wait') return { txt: '已请求上游 · 等待响应 ' + s1(Date.now() - GEN.t0) + (prepActive > 0 ? '（前置处理中）' : ''), col: '#d9c26a' };
     if (GEN.phase === 'receiving') return { txt: '上游已响应 · 正在输出' + (GEN.chars ? ' 约' + GEN.chars + '字符' : '') + ' ' + s1(Date.now() - GEN.t0), col: '#6fd08c' };
+    if (GEN.phase === 'generated') return { txt: '已生成 · 等待写入聊天 ' + s1(Date.now() - GEN.t0), col: '#6fd08c' };
     if (GEN.phase === 'done') return { txt: '完成 · 用时 ' + s1(GEN.doneMs || (Date.now() - GEN.t0)), col: '#6fd08c' };
     if (GEN.phase === 'fail') return { txt: '失败' + (GEN.sm ? ' ' + GEN.sm : '') + (GEN.note ? ' · ' + GEN.note : ''), col: '#e06c75' };
     return { txt: '', col: '#5b6570' };
@@ -186,7 +210,10 @@ function watchGenerate(url, res, t0) {
             });
             return;
         }
-        if (ended) genPhase('done', { doneMs: Math.round(performance.now() - t0), chars: GEN.chars });
+        if (ended) {
+            genPhase('generated', { doneMs: Math.round(performance.now() - t0), chars: GEN.chars });
+            candidateDone('gen-end');
+        }
     };
 
     const pump = () => {
@@ -220,12 +247,15 @@ window.fetch = async function (...args) {
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
     if (isGen) {
+        genInFlight++;
+        cancelDone();
         genPhase('wait', { t0: t0, chars: 0, doneMs: 0, sm: '', note: '' });
         try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' }); } catch (_) {}
     }
     try {
         const res = await origFetch.apply(this, args);
         if (isPrep) prepActive = Math.max(0, prepActive - 1);
+        if (isGen) genInFlight = Math.max(0, genInFlight - 1);
         if (isGen && res.status !== 200) {
             genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
         }
@@ -236,7 +266,11 @@ window.fetch = async function (...args) {
         return res;
     } catch (err) {
         if (isPrep) prepActive = Math.max(0, prepActive - 1);
-        if (isGen) genPhase('fail', { sm: 'NETWORK', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
+        if (isGen) {
+            genInFlight = Math.max(0, genInFlight - 1);
+            genStoppedAt = Date.now(); cancelDone();
+            genPhase('fail', { sm: 'NETWORK', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
+        }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: 'NETWORK_ERR', method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
         throw err;
     }
@@ -244,8 +278,9 @@ window.fetch = async function (...args) {
 // 回复完成：画中画亮绿勾 + 通知后端发 Bark
 function notifyDone(src) {
     const t = Date.now();
-    if (t - lastDoneAt < 8000) return;
+    if (t - lastDoneAt < 5000) return;
     lastDoneAt = t;
+    try { if (GEN.phase !== 'fail') genPhase('done', { doneMs: t - (GEN.t0 || t) }); } catch (_) {}
     pipDoneUntil = t + 20000;
     try { startPipLoops(); } catch (_) {}
     try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成'}); } catch (_) {}
@@ -261,12 +296,21 @@ function hookEvents() {
          'GENERATION_STOPPED', 'CHAT_CHANGED', 'SETTINGS_UPDATED'].forEach(name => {
             if (ev[name]) es.on(ev[name], () => {
                 push({ t: now(), kind: 'event', event: name });
-                if (name === 'MESSAGE_SENT') genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                if (name === 'MESSAGE_SENT') {
+                    cancelDone();
+                    genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                } else if (name === 'GENERATION_STARTED') {
+                    // 新一轮开始：取消"待确认的完成"，状态回到已发送
+                    cancelDone();
+                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving') genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                } else if (name === 'GENERATION_STOPPED') {
+                    genStoppedAt = Date.now();
+                }
             });
         });
-        // 回复完成 → 画中画绿勾 + Bark 推送
+        // 回复完成：不再"一收到结束就宣布完成"——先等几秒看有没有新一轮（百宝库会分段续写）
         if (ev.GENERATION_ENDED) {
-            es.on(ev.GENERATION_ENDED, () => notifyDone('event'));
+            es.on(ev.GENERATION_ENDED, () => candidateDone('ended'));
         }
         if (ev.MESSAGE_RECEIVED) {
             es.on(ev.MESSAGE_RECEIVED, () => {
@@ -274,7 +318,7 @@ function hookEvents() {
                     const ctx2 = getContext();
                     const list = ctx2.chat || [];
                     const last = list[list.length - 1];
-                    if (last && last.is_user !== true) notifyDone('message');
+                    if (last && last.is_user !== true) candidateDone('message');
                 } catch (_) {}
             });
         }
@@ -1107,7 +1151,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.7</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.8</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1236,8 +1280,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.12.1 已启动（完成后画中画显示绿色对勾回复好了）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.7 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.8 已启动（完成改为静默确认：6秒内无新一轮才算完成）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.8 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
@@ -1262,7 +1306,9 @@ function boot() {
             const el = document.querySelector('#mes_stop');
             const vis = !!(el && el.offsetParent !== null);
             if (vis) lastStopVisible = true;
-            else if (lastStopVisible) { lastStopVisible = false; notifyDone('ui-stop-gone'); }
+            else if (lastStopVisible) { lastStopVisible = false; candidateDone('ui-stop'); }
+            // 兜底：一直卡在"已发送"超过 8 分钟且没有任何在飞请求，回空闲，别一直挂着
+            if (GEN.phase === 'sent' && genInFlight === 0 && prepActive === 0 && Date.now() - GEN.at > 480000) genPhase('idle', {});
         } catch (_) {}
     }, 700);
 }
