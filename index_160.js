@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.25
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.26
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -1618,7 +1618,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.25</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.26</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1776,7 +1776,16 @@ function buildSettingsPanel() {
             if (!el) return;
             el.style.color = '';
             if (!v) { el.className = 'diag-mini diag-state warn'; el.textContent = '已连接 · 版本未知（最新 v' + SERVER_LATEST + '）'; return; }
-            if (v === SERVER_LATEST) { el.className = 'diag-mini diag-state ok'; el.textContent = '已连接 · v' + v + '（最新）'; }
+            // 按版本号比较大小，别用字符串相等（否则后端比面板新时会误报"有新 1.7.5"）
+            const cmpVer = (a, b) => {
+                const pa = String(a).split('.').map(x => parseInt(x, 10) || 0);
+                const pb = String(b).split('.').map(x => parseInt(x, 10) || 0);
+                for (let i = 0; i < 3; i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x > y ? 1 : -1; }
+                return 0;
+            };
+            const cmp = cmpVer(v, SERVER_LATEST);
+            if (cmp === 0) { el.className = 'diag-mini diag-state ok'; el.textContent = '已连接 · v' + v + '（最新）'; }
+            else if (cmp > 0) { el.className = 'diag-mini diag-state ok'; el.textContent = '已连接 · v' + v + '（比面板新）'; }
             else { el.className = 'diag-mini diag-state warn'; el.textContent = '已连接 · v' + v + '（有新 ' + SERVER_LATEST + '）'; }
         };
         window.fetch(`/api/plugins/diag/status?key=${KEY}`, { method: 'GET' })
@@ -1830,8 +1839,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.25 已启动（设置面板服务端行新增「拉取新版」按钮：先下载新版后端文件，再点一次重启即生效）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.25 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.26 已启动（修复服务端版本比较：后端版本比面板已知最新更高时不再误报有新1.7.5，改为显示比面板新/最新）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.26 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
