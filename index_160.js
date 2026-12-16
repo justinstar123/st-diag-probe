@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.9
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.10
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -176,8 +176,33 @@ function genStageText() {
     }
     if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(Date.now() - GEN.t0), col: col };
     if (GEN.phase === 'done') return { txt: '完成 ' + s1(GEN.doneMs || (Date.now() - GEN.t0)), col: col };
-    if (GEN.phase === 'fail') return { txt: '失败' + (GEN.sm ? ' ' + GEN.sm : ''), col: col };
+    if (GEN.phase === 'fail') {
+        const sm = String(GEN.sm || '');
+        if (sm === '网络') return { txt: '失败 网络', col: col };
+        if (sm === '空回复') return { txt: '失败 空回复', col: col };
+        const tagMap = { '400': '请求被拒', '401': '认证失败', '403': '无权访问', '404': '模型不存在', '429': '限流/额度', '500': '上游错误', '502': '上游故障', '503': '上游不可用', '504': '上游超时' };
+        return { txt: '失败' + (sm ? ' ' + sm + (tagMap[sm] ? ' ' + tagMap[sm] : '') : ''), col: col };
+    }
     return { txt: '空闲', col: col };
+}
+
+// 上游报错没带数字码时，按常见文案推断 HTTP 码（401/403/404/400/429/5xx）
+function guessErrCode(text) {
+    const s = String(text || '');
+    const ms = /status_code\s*[=:]\s*["']?(\d{3})/.exec(s);
+    if (ms) return ms[1];
+    if (/prohibited_content|content[ _-]?policy|safety|blocked by|内容安全|审核不通过/i.test(s)) return '400';
+    if (/unauthor|invalid[ _-]?api[ _-]?key|incorrect api key|invalid[ _-]?token|authentication|未授权|认证失败/i.test(s)) return '401';
+    if (/forbidden|permission denied|access denied|\b403\b/i.test(s)) return '403';
+    if (/model[^"]{0,40}not[^"]{0,20}(found|exist)|does not exist|\b404\b/i.test(s)) return '404';
+    if (/insufficient[ _-]?quota|quota[ _-]?exceeded|exceeded.*quota|余额不足|额度(用完|不足)|欠费|billing/i.test(s)) return '429';
+    if (/rate[ _-]?limit|too many requests|high demand|overloaded|限流|请求过多|\b429\b/i.test(s)) return '429';
+    if (/bad request|invalid[ _-]?request|context length|maximum context|too long|上下文过长|\b400\b/i.test(s)) return '400';
+    if (/bad gateway|\b502\b/i.test(s)) return '502';
+    if (/service unavailable|\b503\b/i.test(s)) return '503';
+    if (/gateway time-?out|\b504\b/i.test(s)) return '504';
+    if (/internal server error|internal error|\b500\b/i.test(s)) return '500';
+    return '';
 }
 
 // 生成类请求的旁路观察：测首字 + 识别"上游报错但 HTTP 仍是 200" + 统计输出字符数
@@ -197,27 +222,42 @@ function watchGenerate(url, res, t0) {
 
     const judge = (ended) => {
         stop();
-        if (!head) return;
-        const mStatus = /status_code\s*[=:]\s*[\"']?(\d{3})/.exec(head);
-        const mErrObj = /"error"\s*:\s*(?:\{|"|\[)/.test(head) && !/"choices"\s*:/.test(head);
-        if (mStatus || mErrObj) {
+        const hasChoices = /"choices"\s*:/.test(head);
+        const mStatus = !hasChoices ? /status_code\s*[=:]\s*["']?(\d{3})/.exec(head) : null;
+        const mErrObj = !hasChoices && /"\s*error\s*"\s*:\s*(?:\{|"|\[)/.test(head);
+        const errText = !hasChoices && /bad gateway|gateway time-?out|service unavailable|high demand|overloaded|rate[ _-]?limit|too many requests|unauthor|invalid[ _-]?api[ _-]?key|invalid[ _-]?token|incorrect api key|insufficient[ _-]?quota|quota[ _-]?exceeded|content[ _-]?policy|prohibited_content|model[^"]{0,40}not[^"]{0,20}(found|exist)|internal server error|余额不足|额度|限流|未授权|上下文过长/i.test(head);
+        if (mStatus || mErrObj || errText) {
+            let code = '';
+            if (mStatus) code = mStatus[1];
+            else {
+                const mc = /"(?:code|status_code|status)"\s*:\s*"?(\d{3})"?/.exec(head);
+                code = mc ? mc[1] : guessErrCode(head);
+            }
             let snippet = '';
             if (mStatus) {
                 const i = head.indexOf(mStatus[0]);
                 snippet = head.slice(i, i + 160);
-            } else {
+            } else if (mErrObj) {
                 const i = head.indexOf('"error"');
                 snippet = head.slice(i, i + 160);
+            } else {
+                snippet = head.slice(0, 160);
             }
             snippet = snippet.replace(/\\[nrt]/g, ' ').replace(/\s+/g, ' ').replace(/["{}]/g, '').trim().slice(0, 130);
-            genPhase('fail', { sm: mStatus ? mStatus[1] : '', note: snippet.slice(0, 60), doneMs: Math.round(performance.now() - t0) });
+            genPhase('fail', { sm: code, note: snippet.slice(0, 60), doneMs: Math.round(performance.now() - t0) });
             push({
                 t: now(), kind: 'fail',
                 ms: Math.round(performance.now() - t0),
-                sm: mStatus ? mStatus[1] : '',
+                sm: code,
                 note: snippet || '上游返回错误',
                 url: url.split('?')[0],
             });
+            return;
+        }
+        // 上游 200 但一个字都没有：按空回复失败处理，别误报"完成"
+        if (ended && !head.trim()) {
+            genPhase('fail', { sm: '空回复', note: '上游返回空内容', doneMs: Math.round(performance.now() - t0) });
+            push({ t: now(), kind: 'fail', ms: Math.round(performance.now() - t0), sm: '空回复', note: '上游返回空内容', url: url.split('?')[0] });
             return;
         }
         if (ended) {
@@ -242,7 +282,14 @@ function watchGenerate(url, res, t0) {
             }
             if (head.length >= LIMIT) { judge(false); return; }
             pump();
-        }).catch(() => { done = true; judge(true); });
+        }).catch(() => {
+            if (done) return;
+            done = true;
+            // 输出中途断开/流被中断：按网络失败显示，避免误报完成
+            const ms = Math.round(performance.now() - t0);
+            genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
+            push({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
+        });
     };
     pump();
 }
@@ -279,7 +326,7 @@ window.fetch = async function (...args) {
         if (isGen) {
             genInFlight = Math.max(0, genInFlight - 1);
             genStoppedAt = Date.now(); cancelDone();
-            genPhase('fail', { sm: 'NETWORK', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
+            genPhase('fail', { sm: '网络', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
         }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: 'NETWORK_ERR', method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
         throw err;
@@ -287,6 +334,7 @@ window.fetch = async function (...args) {
 };
 // 回复完成：画中画亮绿勾 + 通知后端发 Bark
 function notifyDone(src) {
+    if (GEN.phase === 'fail') return;  // 本轮已判失败，别被残留信号改回"完成"
     const t = Date.now();
     if (t - lastDoneAt < 5000) return;
     lastDoneAt = t;
@@ -1160,7 +1208,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.9</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.10</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1289,8 +1337,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.9 已启动（状态点并入左上拖动点+状态文字简略）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.9 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.10 已启动（错误码识别扩展至401/403/404/400/429/5xx及文字推理）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.10 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
