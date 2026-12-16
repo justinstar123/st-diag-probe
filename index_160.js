@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.20
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.21
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -122,7 +122,7 @@ function flushServer() {
 // ---------- 静默记录：fetch 包装 ----------
 const origFetch = window.fetch;
 // ---------- 生成阶段状态（日志窗顶部状态条用） ----------
-const GEN = { phase: 'idle', t0: 0, chars: 0, doneMs: 0, sm: '', note: '', at: 0 };
+const GEN = { phase: 'idle', t0: 0, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', at: 0, stat: null };
 let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
 let genInFlight = 0;  // 等待响应头的生成请求数
 let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
@@ -178,11 +178,22 @@ function genStageText() {
     if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(el(GEN.at)), col: col };
     if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(el(GEN.t0)), col: col };
     if (GEN.phase === 'receiving') {
-        const n = GEN.chars || 0;
-        return { txt: '输出中 ' + (n ? (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n)) + '字 ' : '') + s1(el(GEN.t0)), col: col };
+        const tEl = s1(el(GEN.t0));
+        const fc = (n) => (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n));
+        if ((GEN.chars || 0) > 0) return { txt: '输出中 ' + fc(GEN.chars) + '字 ' + tEl, col: col };
+        if ((GEN.thinkChars || 0) > 0) return { txt: '思考中 ' + fc(GEN.thinkChars) + '字 ' + tEl, col: col };
+        return { txt: '等首字 ' + tEl, col: col };
     }
     if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(el(GEN.t0)), col: col };
-    if (GEN.phase === 'done') return { txt: '完成 ' + s1(Math.max(0, GEN.doneMs) || el(GEN.t0)), col: col };
+    if (GEN.phase === 'done') {
+        const total = Math.max(0, GEN.doneMs) || el(GEN.t0);
+        const st = GEN.stat;
+        const bits = [];
+        // 流式逐段返回时才分开显示首字；整段返回（非流式）首字≈总耗时，没必要重复
+        if (st && st.progressive && st.firstMs > 0) bits.push('首字 ' + s1(st.firstMs));
+        if (st && st.speed > 0) bits.push(st.speed + ' tok/s');
+        return { txt: '完成 ' + s1(total) + (bits.length ? ' · ' + bits.join(' · ') : ''), col: col };
+    }
     if (GEN.phase === 'fail') {
         const sm = String(GEN.sm || '');
         if (sm === '网络') return { txt: '失败 网络', col: col };
@@ -248,7 +259,94 @@ function guessErrCode(text) {
     return '';
 }
 
-// 生成类请求的旁路观察：测首字 + 识别"上游报错但 HTTP 仍是 200" + 统计输出字符数
+// ---------- 响应解析辅助：真 Token 用量 / 正文 / 思考 / 估算 ----------
+function _numOrNull(n) { return (typeof n === 'number' && isFinite(n)) ? n : null; }
+function _pickUsage(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    const o = {};
+    let u = null;
+    if (obj.usage && typeof obj.usage === 'object') u = obj.usage;
+    else if (obj.message && obj.message.usage && typeof obj.message.usage === 'object') u = obj.message.usage;
+    if (u) {
+        let pin = _numOrNull(u.prompt_tokens);
+        if (pin == null) pin = _numOrNull(u.input_tokens);
+        if (pin != null && pin >= 0) o.inTok = pin;
+        let cached = null;
+        if (u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object') cached = _numOrNull(u.prompt_tokens_details.cached_tokens);
+        if (cached == null) cached = _numOrNull(u.cached_tokens);
+        if (cached == null) cached = _numOrNull(u.cache_read_input_tokens);
+        if (cached != null && cached >= 0) o.cached = cached;
+        let pout = _numOrNull(u.completion_tokens);
+        if (pout == null || pout <= 0) pout = _numOrNull(u.output_tokens);
+        if (pout != null && pout > 0) o.outTok = pout;
+    }
+    const um = obj.usageMetadata;
+    if (um && typeof um === 'object') {
+        const pin2 = _numOrNull(um.promptTokenCount);
+        if (pin2 != null) o.inTok = pin2;
+        const cached2 = _numOrNull(um.cachedContentTokenCount);
+        if (cached2 != null) o.cached = cached2;
+        const c = _numOrNull(um.candidatesTokenCount);
+        if (c != null) o.outTok = c + (_numOrNull(um.thoughtsTokenCount) || 0);
+    }
+    return Object.keys(o).length ? o : null;
+}
+function _strContent(v) {
+    if (typeof v === 'string') return v;
+    if (Array.isArray(v)) {
+        let s = '';
+        for (let i = 0; i < v.length; i++) {
+            const it = v[i];
+            if (typeof it === 'string') s += it;
+            else if (it && typeof it.text === 'string') s += it.text;
+        }
+        return s;
+    }
+    return '';
+}
+// 从一帧对象里取"正文增量"与"思考增量"（思考不算正文首字）
+function _pickDelta(obj) {
+    const out = { text: '', think: '' };
+    if (!obj || typeof obj !== 'object') return out;
+    if (Array.isArray(obj.choices)) {
+        for (let i = 0; i < obj.choices.length; i++) {
+            const ch = obj.choices[i];
+            if (!ch) continue;
+            const d = ch.delta || ch.message || {};
+            if (d && typeof d === 'object') {
+                out.text += _strContent(d.content);
+                out.think += _strContent(d.reasoning_content) + _strContent(d.reasoning) + _strContent(d.thinking);
+            }
+            if (!out.text && typeof ch.text === 'string') out.text += ch.text;
+        }
+    }
+    // 兼容 Anthropic 风格增量
+    if (obj.delta && typeof obj.delta === 'object') {
+        if (!out.text && typeof obj.delta.text === 'string') out.text += obj.delta.text;
+        if (!out.think && typeof obj.delta.thinking === 'string') out.think += obj.delta.thinking;
+    }
+    return out;
+}
+function _countCjk(s) {
+    let cjk = 0, other = 0;
+    for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        if ((code >= 0x3000 && code <= 0x9fff) || (code >= 0xac00 && code <= 0xd7af) || (code >= 0xff00 && code <= 0xffef)) cjk++;
+        else if (code > 32) other++;
+    }
+    return { cjk: cjk, other: other };
+}
+// 估算 Token：中日韩≈1字1token，其它非空白≈3.8字符1token（拿不到真实 usage 时用，前面加 ~）
+function _estOutTokens(cjk, other) {
+    if (!cjk && !other) return 0;
+    return Math.max(1, Math.round(cjk * 1.0 + other / 3.8));
+}
+function _fmtTok(n) {
+    n = Math.round(Number(n) || 0);
+    return n >= 100000 ? (n / 1000).toFixed(0) + 'k' : n.toLocaleString('en-US');
+}
+
+// 生成类请求的旁路观察：测首包/正文首字 + 识别"上游报错但 HTTP 仍是 200" + 解析帧/真 Token/速度
 function watchGenerate(url, res, t0, mySeq) {
     const alive = () => mySeq === genSeq;   // 只有当前轮次的流能改阶段，旧轮残留流只记释放
     let released = false;
@@ -263,8 +361,54 @@ function watchGenerate(url, res, t0, mySeq) {
     const dec = (typeof TextDecoder === 'function') ? new TextDecoder() : null;
     const LIMIT = 300000;
     let head = '', first = false, done = false, truncated = false;
+    let buf = '', sseSeen = false;
+    let frames = 0, outChars = 0, thinkChars = 0, outCjk = 0, outOther = 0, firstContentMs = 0;
+    const usage = {};   // { inTok, outTok, cached }
 
     const stop = () => { if (done) { release(); return; } done = true; try { reader.cancel(); } catch (_) {} release(); };
+
+    const applyObj = (obj) => {
+        if (!obj || typeof obj !== 'object') return;
+        const us = _pickUsage(obj);
+        if (us) {
+            if (us.inTok != null) usage.inTok = us.inTok;
+            if (us.cached != null) usage.cached = us.cached;
+            if (us.outTok != null) usage.outTok = us.outTok;
+        }
+        const dl = _pickDelta(obj);
+        if (dl.think) {
+            thinkChars += dl.think.length;
+            if (alive()) GEN.thinkChars = thinkChars;
+        }
+        if (dl.text) {
+            if (!firstContentMs) {
+                firstContentMs = Math.max(0, Math.round(performance.now() - t0));
+                if (alive()) {
+                    GEN.firstContentMs = firstContentMs;
+                    if (streaming && firstContentMs > 300) {
+                        try { push({ t: now(), kind: 'stage', note: '正文首字 ' + (firstContentMs / 1000).toFixed(1) + 's，开始输出' }); } catch (_) {}
+                    }
+                }
+            }
+            const cc = _countCjk(dl.text);
+            outCjk += cc.cjk; outOther += cc.other;
+            outChars += dl.text.length;
+            if (alive()) GEN.chars = outChars;
+        }
+    };
+
+    const processLine = (line) => {
+        const s = String(line || '').trim();
+        if (!s || s.charAt(0) === ':') return;   // 空行/心跳注释不算帧
+        if (s.slice(0, 5) === 'data:') {
+            sseSeen = true;
+            const pl = s.slice(5).trim();
+            if (!pl || pl === '[DONE]') return;
+            frames++;
+            if (alive()) GEN.frames = frames;
+            try { applyObj(JSON.parse(pl)); } catch (_) {}
+        }
+    };
 
     const judge = (ended) => {
         stop();
@@ -308,7 +452,26 @@ function watchGenerate(url, res, t0, mySeq) {
             return;
         }
         if (ended) {
-            genPhase('generated', { doneMs: Math.round(performance.now() - t0), chars: GEN.chars });
+            const totalMs = Math.max(0, Math.round(performance.now() - t0));
+            const fms = firstContentMs || 0;
+            const prog = frames >= 4 && fms > 0 && totalMs > fms + 800;
+            const actualOut = (typeof usage.outTok === 'number' && usage.outTok > 0) ? Math.round(usage.outTok) : 0;
+            const estOut = _estOutTokens(outCjk, outOther);
+            const outTok = actualOut > 0 ? actualOut : estOut;
+            const genMs = prog ? (totalMs - fms) : totalMs;
+            const speed = (outTok > 0 && genMs > 0) ? Math.round(outTok / (genMs / 1000)) : 0;
+            const stat = { outTok: outTok, actual: actualOut > 0, speed: speed, firstMs: fms, totalMs: totalMs, frames: frames, progressive: prog, inTok: usage.inTok || 0, cached: usage.cached || 0 };
+            if (outTok > 0 || frames > 0) {
+                const parts = [];
+                if (outTok > 0) parts.push('输出 ' + (actualOut > 0 ? '' : '~') + _fmtTok(outTok) + ' tok');
+                if (speed > 0) parts.push(speed + ' tok/s');
+                if (prog) parts.push('首字 ' + (fms / 1000).toFixed(1) + 's');
+                parts.push('总 ' + (totalMs / 1000).toFixed(1) + 's');
+                parts.push(frames + ' 帧');
+                if (usage.inTok > 0) parts.push('发送 ' + _fmtTok(usage.inTok) + ' tok');
+                try { push({ t: now(), kind: 'stats', note: parts.join(' · ') }); } catch (_) {}
+            }
+            genPhase('generated', { doneMs: totalMs, chars: outChars, stat: stat });
             candidateDone('gen-end');
         }
     };
@@ -316,22 +479,47 @@ function watchGenerate(url, res, t0, mySeq) {
     const pump = () => {
         reader.read().then((r) => {
             if (done) return;
-            if (r.done) { done = true; judge(true); return; }
+            if (r.done) {
+                done = true;
+                if (dec) {
+                    try {
+                        const tail = dec.decode();
+                        if (tail) { if (!truncated) head += tail; buf += tail; }
+                    } catch (_) {}
+                }
+                if (buf.trim()) processLine(buf);
+                buf = '';
+                // 非流式：整段 JSON 一次解析（流式 SSE 已在上面逐行解析）
+                if (!sseSeen && head.trim()) {
+                    const rawT = head.trim();
+                    if (rawT.charAt(0) === '{' || rawT.charAt(0) === '[') {
+                        try { frames++; applyObj(JSON.parse(rawT)); } catch (_) {}
+                    }
+                }
+                judge(true);
+                return;
+            }
             if (!first && r.value && r.value.length) {
                 first = true;
                 if (alive()) {
                     push({ t: now(), kind: 'ttft', ms: Math.round(performance.now() - t0), url: url.split('?')[0], note: streaming ? '流式' : '非流式' });
                     push({ t: now(), kind: 'stage', note: streaming ? '上游已响应，开始流式输出' : '上游已响应，整段返回' });
-                    genPhase('receiving', { t0: Date.now() - (performance.now() - t0), chars: 0 });
+                    genPhase('receiving', { t0: Date.now() - (performance.now() - t0), chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0 });
                 }
             }
-            if (dec && !truncated) {
-                const piece = dec.decode(r.value, { stream: true });
-                if (head.length < LIMIT) {
+            let piece = '';
+            if (dec) { try { piece = dec.decode(r.value, { stream: true }); } catch (_) { piece = ''; } }
+            if (piece) {
+                if (!truncated) {
                     head += piece;
-                    if (head.length >= LIMIT) truncated = true;  // 超过上限只停收集，继续把流读完以拿到真正的结束信号
+                    if (head.length >= LIMIT) truncated = true;  // 超过上限只停收集错误嗅探，流继续读完
                 }
-                if (first && alive()) GEN.chars = head.length;
+                buf += piece;
+                let nl;
+                while ((nl = buf.indexOf('\n')) !== -1) {
+                    processLine(buf.slice(0, nl));
+                    buf = buf.slice(nl + 1);
+                }
             }
             pump();
         }).catch(() => {
@@ -347,7 +535,6 @@ function watchGenerate(url, res, t0, mySeq) {
     };
     pump();
 }
-
 window.fetch = async function (...args) {
     let url = '';
     try { url = (args[0] instanceof Request) ? args[0].url : String(args[0]); } catch (_) {}
@@ -365,7 +552,7 @@ window.fetch = async function (...args) {
         mySeq = ++genSeq;
         cancelDone();
         // 注意：阶段计时统一用墙钟 Date.now()，t0 是 performance.now() 只用于算耗时 ms，不能塞给 GEN.t0
-        genPhase('wait', { t0: tWall, chars: 0, doneMs: 0, sm: '', note: '' });
+        genPhase('wait', { t0: tWall, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', stat: null });
         try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' }); } catch (_) {}
     }
     try {
@@ -403,7 +590,13 @@ function notifyDone(src) {
     const t = Date.now();
     if (t - lastDoneAt < 5000) return;
     lastDoneAt = t;
-    try { if (GEN.phase !== 'fail') genPhase('done', { doneMs: Math.max(0, t - (GEN.t0 && GEN.t0 <= t ? GEN.t0 : t)) }); } catch (_) {}
+    try {
+        if (GEN.phase !== 'fail') {
+            // 优先用流结束那一刻算好的真实生成耗时，别把"等写入/静默确认"的 6 秒算进去
+            const keepDur = (GEN.doneMs > 0) ? GEN.doneMs : Math.max(0, t - (GEN.t0 && GEN.t0 <= t ? GEN.t0 : t));
+            genPhase('done', { doneMs: keepDur });
+        }
+    } catch (_) {}
     pipDoneUntil = t + 20000;
     try { startPipLoops(); } catch (_) {}
     try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成'}); } catch (_) {}
@@ -753,7 +946,8 @@ function buildConsoleWindow() {
                         try {
                             const o = JSON.parse(l);
                             if (o.kind === 'fetch') return o.t + '  ' + o.ms + 'ms  ' + o.status + '  ' + (o.url || '');
-                            if (o.kind === 'ttft') return o.t + '  首字 ' + (o.ms / 1000).toFixed(2) + 's  <- 接口/线路延时' + (o.note ? '（' + o.note + '）' : '');
+                            if (o.kind === 'ttft') return o.t + '  首包 ' + (o.ms / 1000).toFixed(2) + 's  <- 接口/线路延时' + (o.note ? '（' + o.note + '）' : '');
+                            if (o.kind === 'stats') return o.t + '  [统计] ' + (o.note || '');
                             if (o.kind === 'fail') return o.t + '  [失败] ' + (o.sm ? o.sm + ' ' : '') + (o.ms / 1000).toFixed(1) + 's  ' + (o.note || '');
                             if (o.kind === 'event') return o.t + '  [事件] ' + o.event;
                             if (o.kind === 'stage') return o.t + '  [阶段] ' + (o.note || '');
@@ -932,6 +1126,21 @@ function drawPipCanvas() {
     pipCtx.fillStyle = (GEN.phase === 'idle') ? '#8b949e' : (GEN.phase === 'fail' ? '#ff9a9a' : '#e6edf3');
     mainLines.forEach((l, i) => pipCtx.fillText(l, 34, 32 + i * 22));
     let y = 32 + (mainLines.length - 1) * 22 + 12;
+
+    // 完成时补一行统计明细：输出 Token / 帧数 / 发送 Token（首字、总耗时、速度在主状态里）
+    if (GEN.phase === 'done' && GEN.stat) {
+        const s2 = GEN.stat;
+        const sub = [];
+        if (s2.outTok > 0) sub.push('输出 ' + (s2.actual ? '' : '~') + _fmtTok(s2.outTok) + ' tok');
+        if (s2.frames > 0) sub.push(s2.frames + ' 帧');
+        if (s2.inTok > 0) sub.push('发送 ' + _fmtTok(s2.inTok) + ' tok');
+        if (sub.length) {
+            pipCtx.font = '12px monospace';
+            pipCtx.fillStyle = '#8b949e';
+            pipCtx.fillText(sub.join(' · '), 16, y + 2);
+            y += 18;
+        }
+    }
 
     // 分隔
     pipCtx.strokeStyle = 'rgba(126,231,135,.18)';
@@ -1317,7 +1526,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.20</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.21</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1501,8 +1710,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.20 已启动（修复打开聊天凭空显示准备中：GENERATION_STARTED 需有真实发送或进行中轮次才进入准备中）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.20 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.21 已启动（统计升级：解析正文/思考增量与真实 Token 用量、首字/总耗时/tok/s/帧数，完成状态与事件日志展示）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.21 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
