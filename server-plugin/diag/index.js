@@ -61,7 +61,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.7';
+const SERVER_VERSION = '1.7.8';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -135,9 +135,10 @@ function sendBark(title, body, force) {
         if (!force && t - lastBarkAt < 15000) return resolve({ ok: false, reason: 'throttled' });
         lastBarkAt = t;
         // 默认：静音、分组 st；用户在地址里写的参数优先（?sound=alarm&icon=... 会覆盖默认）
+        // 注意：Bark 内置铃声表里静音文件叫 silence.caf，参数要传 sound=silence（传 none 会被当成未知铃声可能回退默认响铃）
         const qs = new URLSearchParams();
         qs.set('group', 'st');
-        qs.set('sound', 'none');
+        qs.set('sound', 'silence');
         const up = barkUserParams(conf.url);
         if (up) up.forEach((v, k) => { if (k) qs.set(k, v); });
         const url = base + '/' + encodeURIComponent(title) + '/' + encodeURIComponent(body) + '?' + qs.toString();
