@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.28
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.29
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -186,17 +186,21 @@ function genStageText() {
     const col = genDotColor();
     // 统一用墙钟算秒数；t0 异常（0 / 未来值 / 误传 performance.now 基准）时回退到该阶段起点，避免出现十几亿秒
     const el = (t) => { const b = (t && t <= Date.now()) ? t : (GEN.at || Date.now()); return Math.max(0, Date.now() - b); };
+    // 进行中的计时：同一次回复（百宝库多轮请求）从用户发送起连续累计，不因新一轮请求重置
+    const elAll = (t) => (REPLY.active && REPLY.startWall && REPLY.startWall <= Date.now())
+        ? Math.max(0, Date.now() - REPLY.startWall)
+        : el(t);
     if (GEN.phase === 'idle') return { txt: '空闲', col: col };
-    if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(el(GEN.at)), col: col };
-    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(el(GEN.t0)), col: col };
+    if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(elAll(GEN.at)), col: col };
+    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(elAll(GEN.t0)), col: col };
     if (GEN.phase === 'receiving') {
-        const tEl = s1(el(GEN.t0));
+        const tEl = s1(elAll(GEN.t0));
         const fc = (n) => (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n));
         if ((GEN.chars || 0) > 0) return { txt: '输出中 ' + fc(GEN.chars) + '字 ' + tEl, col: col };
         // 不再区分"等首字/思考中"：酒馆可能把原生思维链过滤掉，统一显示上游已响应、等待正文输出
         return { txt: '上游已响应 等待输出 ' + tEl, col: col };
     }
-    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(el(GEN.t0)), col: col };
+    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(elAll(GEN.t0)), col: col };
     if (GEN.phase === 'done') {
         const rep = GEN.reply;
         // 多轮（百宝库拆成多段请求）：整体耗时 + 主生成（第一段，通常对应酒馆消息上的那个秒数）
@@ -1618,7 +1622,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.28</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.29</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1862,8 +1866,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.28 已启动（Bark 静音参数修正为 sound=silence、SERVER_LATEST=1.7.8）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.28 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.29 已启动（进行中计时改为整次回复连续累计：第二轮请求不再重置等上游/输出中秒数）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.29 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
