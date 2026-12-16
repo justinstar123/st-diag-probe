@@ -42,8 +42,9 @@ async function selfUpdate() {
         for (const u of SELF_URLS) {
             const remote = await httpGetText(u);
             if (remote && remote.indexOf('module.exports') !== -1) {
-                const a = crypto.createHash('md5').update(cur).digest('hex');
-                const b = crypto.createHash('md5').update(remote).digest('hex');
+                const norm = (x) => String(x || '').replace(/\r\n/g, '\n');
+                const a = crypto.createHash('md5').update(norm(cur)).digest('hex');
+                const b = crypto.createHash('md5').update(norm(remote)).digest('hex');
                 if (a !== b) {
                     try { fs.copyFileSync(selfPath, selfPath + '.bak'); } catch (_) {}
                     fs.writeFileSync(selfPath, remote);
@@ -60,7 +61,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.6';
+const SERVER_VERSION = '1.7.7';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -303,6 +304,35 @@ async function init(router) {
     };
     router.get('/alive', doAlive);
     router.post('/alive', doAlive);
+
+    // 手动拉取新版后端：只下载覆盖磁盘文件、不重启；下载完点一次「重启酒馆」即可加载新版
+    const doUpdate = async (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        try {
+            let remote = null;
+            for (const u of SELF_URLS) {
+                const r = await httpGetText(u, 12000);
+                if (r && r.indexOf('module.exports') !== -1) { remote = r; break; }
+            }
+            if (!remote) return res.json({ ok: false, updated: false, msg: 'GitHub 不可达，下载失败' });
+            const selfPath = __filename;
+            let cur = '';
+            try { cur = fs.readFileSync(selfPath, 'utf8'); } catch (_) {}
+            const norm = (x) => String(x || '').replace(/\r\n/g, '\n');
+            const mv = /SERVER_VERSION\s*=\s*'([^']+)'/.exec(remote);
+            const remoteVersion = mv ? mv[1] : '';
+            if (norm(cur) === norm(remote)) {
+                return res.json({ ok: true, updated: false, runningVersion: SERVER_VERSION, remoteVersion: remoteVersion, msg: '已是最新' });
+            }
+            try { fs.copyFileSync(selfPath, selfPath + '.bak'); } catch (_) {}
+            fs.writeFileSync(selfPath, remote);
+            return res.json({ ok: true, updated: true, runningVersion: SERVER_VERSION, remoteVersion: remoteVersion, needRestart: true, msg: '已下载 v' + (remoteVersion || '?') + '，重启一次后生效' });
+        } catch (e) {
+            return res.json({ ok: false, updated: false, msg: String((e && e.message) || e) });
+        }
+    };
+    router.get('/update', doUpdate);
+    router.post('/update', doUpdate);
 
     router.get('/log', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
