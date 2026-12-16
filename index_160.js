@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.24
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.25
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -17,7 +17,7 @@ const MODULE = 'diag-probe';
 const LS_KEY = 'diag_probe_log';
 const LS_MAX = 2000;
 const KEY = 'diag6666';
-const SERVER_LATEST = '1.7.5';   // 后端最新版本（面板对比显示"最新/有新版"）
+const SERVER_LATEST = '1.7.7';   // 后端最新版本（面板对比显示"最新/有新版"）
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
 const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console', logFont: 'auto' };
@@ -1618,7 +1618,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.24</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.25</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1629,7 +1629,7 @@ function buildSettingsPanel() {
             row('悬浮窗字号', '<select id="diag_set_logfont" class="diag-sel"><option value="auto">自动</option><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('Bark 地址', '<input id="diag_set_bark" class="diag-text" type="text" placeholder="https://api.day.app/你的KEY">') +
             row('Bark 推送', '<span id="diag_set_bark_state" class="diag-mini">检测中…</span><button id="diag_set_bark_save" class="diag-btn diag-btn-primary">保存并测试</button>') +
-            row('服务端', '<span id="diag_set_server" class="diag-mini diag-state">检测中…</span>') +
+            row('服务端', '<span id="diag_set_server" class="diag-mini diag-state">检测中…</span><button id="diag_set_pull" class="diag-btn">拉取新版</button>') +
             row('日志数据', '<span class="diag-btn-group"><button id="diag_set_export" class="diag-btn">导出</button><button id="diag_set_clear" class="diag-btn">清空</button></span>') +
             '</div></div>';
         host.appendChild(block);
@@ -1742,6 +1742,34 @@ function buildSettingsPanel() {
         };
         $('diag_set_clear').onclick = () => { lsWrite([]); };
 
+        // 拉取新版后端：只下载文件不重启（下载完点一次「重启」就会加载新版）
+        const pullBtn = $('diag_set_pull');
+        if (pullBtn) pullBtn.onclick = () => {
+            if (pullBtn.dataset.busy === '1') return;
+            pullBtn.dataset.busy = '1';
+            const el = $('diag_set_server');
+            if (el) { el.className = 'diag-mini diag-state warn'; el.textContent = '正在拉取…'; }
+            window.fetch('/api/plugins/diag/update?key=' + KEY, { method: 'POST', headers: postHeaders() })
+                .then(r => r.json())
+                .then(j => {
+                    if (!el) return;
+                    if (j && j.updated) {
+                        el.className = 'diag-mini diag-state warn';
+                        el.textContent = '已下载 v' + (j.remoteVersion || '?') + '，点「重启」生效';
+                    } else if (j && j.ok) {
+                        el.className = 'diag-mini diag-state ok';
+                        el.textContent = '已是最新 · v' + (j.runningVersion || SERVER_LATEST);
+                    } else {
+                        el.className = 'diag-mini diag-state err';
+                        el.textContent = '拉取失败：' + ((j && j.msg) || '未知错误');
+                    }
+                })
+                .catch(() => {
+                    if (el) { el.className = 'diag-mini diag-state err'; el.textContent = '拉取失败（需后端 v1.7.7+）'; }
+                });
+            setTimeout(() => { pullBtn.dataset.busy = ''; }, 12000);
+        };
+
         // 服务端状态 + 版本号：优先读 /status 的 server_version，旧后端则回退从控制台加载行里扒版本
         const paintServer = (v) => {
             const el = $('diag_set_server');
@@ -1802,8 +1830,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.24 已启动（整体耗时统计：从发送到写聊天/传图完成，多轮请求显示整体+主生成+每轮耗时）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.24 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.25 已启动（设置面板服务端行新增「拉取新版」按钮：先下载新版后端文件，再点一次重启即生效）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.25 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
