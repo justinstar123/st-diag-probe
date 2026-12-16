@@ -5,6 +5,7 @@
  *   POST /report                    前端批量上报
  *   GET  /log?limit=100             最近动作记录（纯文本）
  *   GET  /console?lines=150         服务器控制台日志尾部（server_log.txt）
+ *   GET  /restart                   触发计划任务「SillyTavern每日重启」
  *   GET  /status                    服务器健康状态 JSON
  */
 const fs = require('fs');
@@ -13,6 +14,7 @@ const os = require('os');
 const https = require('https');
 const crypto = require('crypto');
 const express = require('express');
+const { spawn } = require('child_process');
 
 // ---- 自更新引擎：启动时与每6小时，从 GitHub 拉最新版对照，有变化自动覆盖自己 ----
 const SELF_URLS = [
@@ -296,6 +298,33 @@ async function init(router) {
         );
     });
 
+    // 一键重启酒馆后台：触发 Windows 计划任务「SillyTavern每日重启」，不用远程桌面
+    const doRestart = (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const taskName = 'SillyTavern每日重启';
+        res.json({ ok: true, task: taskName, msg: '已触发重启，稍等片刻后刷新页面' });
+        // 先把响应发出去，再延迟 800ms 触发，避免重启瞬间把这次 HTTP 响应掐断
+        setTimeout(() => {
+            try {
+                const exe = (process.env.SystemRoot || 'C://Windows') + '\\System32\\schtasks.exe';
+                const p = spawn(exe, ['/Run', '/TN', taskName], { windowsHide: true, stdio: 'ignore', detached: true });
+                p.on('error', () => {
+                    try {
+                        const p2 = spawn('schtasks', ['/Run', '/TN', taskName], { windowsHide: true, stdio: 'ignore', detached: true });
+                        p2.on('error', (e) => console.log('[diag] 重启任务触发失败: ' + (e && e.message)));
+                        p2.unref();
+                    } catch (_) {}
+                });
+                p.unref();
+                console.log('[diag] 已触发重启任务: ' + taskName);
+            } catch (e) {
+                console.log('[diag] 重启任务触发异常: ' + (e && e.message));
+            }
+        }, 800);
+    };
+    router.get('/restart', doRestart);
+    router.post('/restart', doRestart);
+
     router.get('/status', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
         const mem = process.memoryUsage();
@@ -327,7 +356,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.7.3 已加载（含阶段时间线+失败推送+完成静默确认）（自更新 + Bark 推送·地址自动纠正）。端点: /log /console /status /bark (需 ?key=)');
+    console.log('[diag] 诊断探针&通知后端 v1.7.4 已加载（新增 /restart 一键重启酒馆）');
     return Promise.resolve();
 }
 

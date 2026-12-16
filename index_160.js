@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.13
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.14
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -811,30 +811,16 @@ function drawPipCanvas() {
     const st = genStageText();
     const col = st.col;
 
-    // 顶部标题 + 闪烁点
-    pipCtx.fillStyle = '#7ee787';
-    pipCtx.font = 'bold 15px monospace';
-    pipCtx.fillText('ST 生成状态', 12, 22);
-    if (Math.floor(Date.now() / 600) % 2 === 0) {
-        pipCtx.fillStyle = col;
-        pipCtx.beginPath();
-        pipCtx.arc(w - 20, 18, 5, 0, Math.PI * 2);
-        pipCtx.fill();
-    }
-    pipCtx.strokeStyle = 'rgba(126,231,135,.35)';
-    pipCtx.lineWidth = 1;
-    pipCtx.beginPath(); pipCtx.moveTo(12, 32); pipCtx.lineTo(w - 12, 32); pipCtx.stroke();
-
-    // 主状态：大圆点 + 大字（最多两行）
+    // 主状态直接置顶（已移除标题栏和右上角闪烁点）；圆点缩小
     pipCtx.fillStyle = col;
     pipCtx.beginPath();
-    pipCtx.arc(22, 54, 8, 0, Math.PI * 2);
+    pipCtx.arc(20, 26, 5, 0, Math.PI * 2);
     pipCtx.fill();
     pipCtx.font = 'bold 18px monospace';
-    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 46, 22, 2);
+    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 42, 22, 2);
     pipCtx.fillStyle = (GEN.phase === 'idle') ? '#8b949e' : (GEN.phase === 'fail' ? '#ff9a9a' : '#e6edf3');
-    mainLines.forEach((l, i) => pipCtx.fillText(l, 40, 60 + i * 22));
-    let y = 60 + (mainLines.length - 1) * 22 + 12;
+    mainLines.forEach((l, i) => pipCtx.fillText(l, 34, 32 + i * 22));
+    let y = 32 + (mainLines.length - 1) * 22 + 12;
 
     // 分隔
     pipCtx.strokeStyle = 'rgba(126,231,135,.18)';
@@ -1184,10 +1170,11 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.13</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.14</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
+            row('重启酒馆', '<button id="diag_set_restart" class="menu_button">重启</button><span id="diag_set_restart_state" class="diag-mini"></span>') +
             row('窗口大小', '<select id="diag_set_winsize" class="diag-sel"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>') +
             row('刷新间隔', '<input id="diag_set_refresh" class="diag-num" type="number" min="1000" max="10000" step="500"><span class="diag-mini">ms</span>') +
             row('日志行数', '<input id="diag_set_lines" class="diag-num" type="number" min="50" max="500" step="50">') +
@@ -1229,6 +1216,24 @@ function buildSettingsPanel() {
                 else { stopPip(pipBtn); resetPipMedia(); }
             } catch (_) {}
             setTimeout(syncPip, 500);
+        };
+
+        const rstBtn = $('diag_set_restart');
+        const rstState = $('diag_set_restart_state');
+        rstBtn.onclick = () => {
+            if (rstBtn.dataset.busy === '1') return;
+            rstBtn.dataset.busy = '1';
+            rstState.textContent = '正在触发重启…';
+            window.fetch(`/api/plugins/diag/restart?key=${KEY}`)
+                .then(r => r.json())
+                .then(j => {
+                    rstState.textContent = (j && j.ok) ? '已触发，约 15 秒后刷新页面' : '触发失败，请确认后端已更新到 v1.7.4';
+                })
+                .catch(() => {
+                    // 后端已经开始重启时，这条请求可能来不及返回
+                    rstState.textContent = '重启中… 等 15 秒后刷新页面';
+                });
+            setTimeout(() => { rstBtn.dataset.busy = ''; }, 10000);
         };
 
         const wsz = $('diag_set_winsize');
@@ -1313,8 +1318,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.13 已启动（画中画移除绿色对勾横幅）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.13 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.14 已启动（面板加一键重启酒馆；画中画去标题上移、缩小圆点）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.14 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
