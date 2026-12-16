@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.33
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.34
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -844,7 +844,7 @@ function buildConsoleWindow() {
         win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
         win.innerHTML =
             '<div class="dc-drag" title="按住拖动窗口（点色=状态：绿空闲/黄回复中/蓝完成/红出错）" style="position:absolute;left:0;top:0;width:30px;height:30px;cursor:move;touch-action:none;z-index:4;">'+
-            '<span class="dc-drag-dot" style="position:absolute;left:9px;top:9px;width:6px;height:6px;border-radius:50%;background:#3fb950;display:block;box-shadow:0 0 5px rgba(63,185,80,.55);"></span>'+
+            '<span class="dc-drag-dot" style="position:absolute;left:9px;top:' + (isMob ? '4px' : '9px') + ';width:6px;height:6px;border-radius:50%;background:#3fb950;display:block;box-shadow:0 0 5px rgba(63,185,80,.55);"></span>'+
             '</div>'+
             '<div class="dc-tabs" style="display:flex;justify-content:flex-end;gap:5px;padding:2px 5px 2px 28px;background:rgba(0,0,0,.35);font-size:9px;flex-shrink:0;z-index:2;">'+
             '<span class="dc-tab" data-tab="log" style="cursor:pointer;padding:1px 6px;border-radius:4px;">事件</span>'+
@@ -1799,7 +1799,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.33</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.34</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2043,8 +2043,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.33 已启动（画中画窄版 180x320：宽度减半，主状态/统计/阶段记录分段折行，保留第N轮（插件）标注）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.33 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.34 已启动（手机端日志窗左上角状态小绿点上移：top 9px→4px，与右上角标签栏对齐）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.34 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
