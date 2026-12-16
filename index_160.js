@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.15
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.16
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -17,6 +17,7 @@ const MODULE = 'diag-probe';
 const LS_KEY = 'diag_probe_log';
 const LS_MAX = 2000;
 const KEY = 'diag6666';
+const SERVER_LATEST = '1.7.5';   // 后端最新版本（面板对比显示"最新/有新版"）
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
 const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console' };
@@ -1172,7 +1173,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.15</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.16</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1287,9 +1288,35 @@ function buildSettingsPanel() {
         };
         $('diag_set_clear').onclick = () => { lsWrite([]); };
 
-        window.fetch(`/api/plugins/diag/log?limit=1&key=${KEY}`, { method: 'GET'})
-            .then(res => { $('diag_set_server').textContent = res.ok ? '已连接': '未连接'; })
-            .catch(() => { $('diag_set_server').textContent = '未连接'; });
+        // 服务端状态 + 版本号：优先读 /status 的 server_version，旧后端则回退从控制台加载行里扒版本
+        const paintServer = (v) => {
+            const el = $('diag_set_server');
+            if (!el) return;
+            if (!v) { el.textContent = '已连接 · 版本未知(建议更新到 v' + SERVER_LATEST + ')'; el.style.color = '#e3b341'; return; }
+            if (v === SERVER_LATEST) { el.textContent = '已连接 · 后端 v' + v + '（最新）'; el.style.color = '#3fb950'; }
+            else { el.textContent = '已连接 · 后端 v' + v + '（有新版 v' + SERVER_LATEST + '）'; el.style.color = '#e3b341'; }
+        };
+        window.fetch(`/api/plugins/diag/status?key=${KEY}`, { method: 'GET' })
+            .then(res => { if (!res.ok) throw new Error('not ok'); return res.json(); })
+            .then(j => {
+                const v = (j && (j.server_version || j.version)) ? String(j.server_version || j.version) : '';
+                if (v) { paintServer(v); return; }
+                // 旧后端：从控制台启动日志里找「后端 vX.Y.Z 已加载」
+                return window.fetch(`/api/plugins/diag/console?lines=400&key=${KEY}`)
+                    .then(r2 => r2.text())
+                    .then(txt => {
+                        const ms = txt.match(/后端\s*v(\d+\.\d+\.\d+)\s*已加载/g);
+                        if (ms && ms.length) {
+                            const mm = ms[ms.length - 1].match(/(\d+\.\d+\.\d+)/);
+                            paintServer(mm ? mm[1] : '');
+                        } else paintServer('');
+                    })
+                    .catch(() => paintServer(''));
+            })
+            .catch(() => {
+                const el = $('diag_set_server');
+                if (el) { el.textContent = '未连接'; el.style.color = '#e06c75'; }
+            });
 
         setInterval(() => { try { syncWin(); syncPip(); syncOrb(); } catch (_) {} }, 1200);
     } catch (e) {
@@ -1320,8 +1347,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.15 已启动（修复设置面板按钮被压成竖排）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.15 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.16 已启动（服务端状态显示后端版本号并标最新/有新版）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.16 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);

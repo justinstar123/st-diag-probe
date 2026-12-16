@@ -60,6 +60,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
+const SERVER_VERSION = '1.7.5';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -344,6 +345,7 @@ async function init(router) {
             }
         } catch (_) {}
         res.json({
+            server_version: SERVER_VERSION,
             log_total_lines: totalLines,
             log_size_MB: sizeMB,
             uptime_hours: Math.round(process.uptime() / 360) / 10,
@@ -356,7 +358,7 @@ async function init(router) {
         });
     });
 
-    console.log('[diag] 诊断探针&通知后端 v1.7.4 已加载（新增 /restart 一键重启酒馆）');
+    console.log('[diag] 诊断探针&通知后端 v' + SERVER_VERSION + ' 已加载（含阶段时间线+失败推送+一键重启+/status带版本号）');
     return Promise.resolve();
 }
 
