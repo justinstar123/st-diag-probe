@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.19
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.20
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -127,6 +127,7 @@ let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / �
 let genInFlight = 0;  // 等待响应头的生成请求数
 let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
 let genSeq = 0;       // 生成轮次序号：只允许"当前这一轮"的响应改写阶段，旧轮残留流不得覆盖新一轮
+let lastUserSentAt = 0; // 最近一次"用户真正发送消息"（MESSAGE_SENT）的时刻：区分真实发送与打开聊天时的空 GENERATION_STARTED
 let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
 let doneTimer = null; // 完成确认的静默计时器
 const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
@@ -419,12 +420,17 @@ function hookEvents() {
             if (ev[name]) es.on(ev[name], () => {
                 push({ t: now(), kind: 'event', event: name });
                 if (name === 'MESSAGE_SENT') {
+                    lastUserSentAt = Date.now();
                     cancelDone();
                     genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STARTED') {
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
                     cancelDone();
-                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving') genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
+                    // 打开/切换聊天时 ST 或百宝库也可能抛 GENERATION_STARTED（并没有真正发请求）：
+                    // 只有刚由用户发送触发，或本轮本来就在进行中，才显示"准备中"；否则保持原状态（空闲）
+                    const freshSend = Date.now() - lastUserSentAt < 30000;
+                    const active = (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving');
+                    if (GEN.phase !== 'wait' && GEN.phase !== 'receiving' && (freshSend || active)) genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STOPPED') {
                     genStoppedAt = Date.now();
                     genForceFinish(true);   // 已停止：别继续挂着"等上游/输出中"，也不算完成
@@ -1311,7 +1317,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.19</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.20</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1495,8 +1501,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.19 已启动（修复阶段状态：统一墙钟计时防十几亿秒、等上游/准备中卡死看门狗、结束事件强制收尾、300KB 截断后继续读完流）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.19 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.20 已启动（修复打开聊天凭空显示准备中：GENERATION_STARTED 需有真实发送或进行中轮次才进入准备中）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.20 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
