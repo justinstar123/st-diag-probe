@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.34
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.35
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -92,9 +92,11 @@ function loadExtNames() {
         return p;
     } catch (_) {}
 }
-function pickGenCaller(stack) {
+const IMG_PLUGIN_FOLDERS = { 'ST-BaiBai-Image': 1, 'ST-BaiBai-Image-R3': 1 };
+function detectGenCaller(stack) {
     try {
         const lines = String(stack || '').split('\n');
+        const hits = [];
         let hasOther = false;
         for (const ln of lines) {
             if (!ln || ln.indexOf('index_160.js') !== -1 || ln.indexOf('/st-diag-probe/') !== -1) continue;
@@ -104,12 +106,16 @@ function pickGenCaller(stack) {
             if (m) {
                 let folder = m[1];
                 try { folder = decodeURIComponent(folder); } catch (_) {}
-                return EXT_NAMES[folder] || folder;
+                if (folder) hits.push({ folder: folder, name: EXT_NAMES[folder] || folder });
             }
         }
+        const img = hits.find(h => IMG_PLUGIN_FOLDERS[h.folder]);
+        // 取栈里最深（最后）的第三方插件作为真正发起方；tag 生成常经酒馆助手转发，如命中柏宝绘系优先按柏宝绘算
+        const pick = img || hits[hits.length - 1];
+        if (pick) return { name: pick.name || '', folder: pick.folder || '', isImg: !!img };
         // 栈里只有酒馆本体脚本（script.js 等），没有第三方插件
-        return hasOther ? '酒馆本体' : '';
-    } catch (_) { return ''; }
+        return { name: hasOther ? '酒馆本体' : '', folder: '', isImg: false };
+    } catch (_) { return { name: '', folder: '', isImg: false }; }
 }
 
 // ---------- 本地持久化 ----------
@@ -181,6 +187,9 @@ function flushServer() {
 const origFetch = window.fetch;
 // ---------- 生成阶段状态（日志窗顶部状态条用） ----------
 const GEN = { phase: 'idle', t0: 0, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', at: 0, stat: null, roundNo: 0, caller: '' };
+// 附属任务（不算 AI 回复主流程、不推 Bark）：柏宝绘自动生成 tag / 绘图 等
+const AUX = { jobs: [], seq: 0, lastKind: '', lastPlugin: '', lastOk: false, doneAt: 0, doneUntil: 0 };
+const AUX_DONE_SHOW_MS = 30000;
 let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
 let genInFlight = 0;  // 等待响应头的生成请求数
 let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
@@ -244,6 +253,45 @@ function genPhase(p, extra) {
         }
     }
 }
+function auxPushTl(label) {
+    try { if (!GEN.tl) GEN.tl = []; GEN.tl.push({ t: now(), n: label }); if (GEN.tl.length > 8) GEN.tl.shift(); } catch (_) {}
+}
+function auxStart(kind, plugin) {
+    const p = plugin || '插件';
+    const job = { id: ++AUX.seq, kind: kind, plugin: p, startAt: Date.now(), done: false };
+    AUX.jobs.push(job);
+    const act = kind === 'draw' ? '正在绘图' : '正在生成 tag';
+    const label = act + '（' + p + '）';
+    auxPushTl(label);
+    try { push({ t: now(), kind: 'stage', note: label }); } catch (_) {}
+    return job;
+}
+function auxFinish(job, ok) {
+    if (!job || job.done) return;
+    job.done = true;
+    AUX.jobs = AUX.jobs.filter(j => j !== job);
+    const ms = Math.max(0, Date.now() - job.startAt);
+    const base = job.kind === 'draw' ? (ok ? '绘图完成' : '绘图失败') : (ok ? '已生成 tag' : '生成 tag 失败');
+    const label = base + '（' + job.plugin + '）';
+    AUX.lastKind = job.kind; AUX.lastPlugin = job.plugin; AUX.lastOk = !!ok;
+    AUX.doneAt = Date.now(); AUX.doneUntil = AUX.doneAt + AUX_DONE_SHOW_MS;
+    auxPushTl(label);
+    // 注意：失败也用 kind:'stage'，别用 'fail'，否则后端会推失败 Bark
+    try { push({ t: now(), kind: 'stage', note: label + ' · ' + (ms / 1000).toFixed(1) + 's' }); } catch (_) {}
+}
+function auxStatusText() {
+    const mainBusy = (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated');
+    if (!mainBusy && AUX.jobs.length) {
+        const j = AUX.jobs[AUX.jobs.length - 1];
+        const act = j.kind === 'draw' ? '正在绘图' : '正在生成 tag';
+        return { txt: act + '（' + j.plugin + '） ' + ((Date.now() - j.startAt) / 1000).toFixed(1) + 's', col: '#e3b341' };
+    }
+    if (!mainBusy && (GEN.phase === 'done' || GEN.phase === 'idle') && AUX.doneAt && Date.now() - AUX.doneAt < AUX_DONE_SHOW_MS) {
+        const base = AUX.lastKind === 'draw' ? (AUX.lastOk ? '绘图完成' : '绘图失败') : (AUX.lastOk ? '已生成 tag' : '生成 tag 失败');
+        return { txt: base + '（' + AUX.lastPlugin + '）', col: AUX.lastOk ? '#58a6ff' : '#f85149' };
+    }
+    return null;
+}
 // 状态点颜色：空闲绿 / 回复中黄 / 完成蓝 / 失败红
 function genDotColor() {
     if (GEN.phase === 'fail') return '#f85149';
@@ -260,6 +308,9 @@ function genStageText() {
     const elAll = (t) => (REPLY.active && REPLY.startWall && REPLY.startWall <= Date.now())
         ? Math.max(0, Date.now() - REPLY.startWall)
         : el(t);
+    // 附属任务（柏宝绘 tag / 绘图）：主回复不在跑时显示在状态条与画中画
+    const auxSt = auxStatusText();
+    if (auxSt) return auxSt;
     // 多轮请求（百宝库二轮/三轮…）在状态文案后面标出当前轮到第几轮
     const rt = (GEN.roundNo > 1 && (GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated'))
         ? ' · 第' + GEN.roundNo + '轮' + (GEN.caller ? '（' + GEN.caller + '）' : '') : '';
@@ -648,20 +699,46 @@ function watchGenerate(url, res, t0, mySeq, round) {
     };
     pump();
 }
+// 附属生成（如柏宝绘自动生成 tag）：旁路读流到结束，只更新 AUX 状态，不影响主回复阶段/整体计时/Bark
+function watchAuxGen(res, job) {
+    let finished = false;
+    const finish = (ok) => { if (finished) return; finished = true; try { auxFinish(job, ok); } catch (_) {} };
+    try {
+        if (!res || (typeof res.status === 'number' && res.status !== 200) || res.ok === false) { finish(false); return; }
+        if (!res.body || typeof res.clone !== 'function') { finish(true); return; }
+        const reader = res.clone().body.getReader();
+        const pump = () => reader.read().then((r) => {
+            if (r.done) { finish(true); return; }
+            pump();
+        }).catch(() => { finish(true); });
+        pump();
+    } catch (_) { finish(true); }
+}
 window.fetch = async function (...args) {
     let url = '';
     try { url = (args[0] instanceof Request) ? args[0].url : String(args[0]); } catch (_) {}
-    const isApi = url && url.indexOf('/api/') !== -1 && url.indexOf('/api/plugins/diag/') === -1;
+    const isDrawUrl = /\/api\/sd\//i.test(url) || /\/sdapi\/v1\//i.test(url) || /api\.novelai\.net/i.test(url);
+    const isApi = url && (url.indexOf('/api/') !== -1 || isDrawUrl) && url.indexOf('/api/plugins/diag/') === -1;
     if (!isApi) return origFetch.apply(this, args);
     const t0 = performance.now();
     const tWall = Date.now();
     const isGen = url.indexOf('/chat-completions/generate') !== -1;
-    let genCaller = '';
-    if (isGen) { try { genCaller = pickGenCaller(new Error().stack); } catch (_) {} }
+    let genCaller = '', genFolder = '', genIsImg = false;
+    if (isGen || isDrawUrl) {
+        try { const ci = detectGenCaller(new Error().stack); genCaller = ci.name || ''; genFolder = ci.folder || ''; genIsImg = !!ci.isImg; } catch (_) {}
+    }
+    const isImgCaller = genIsImg || genFolder === 'ST-BaiBai-Image' || genFolder === 'ST-BaiBai-Image-R3' || /^柏宝绘/.test(genCaller);
+    // 柏宝绘发起的 generate 是自动生成 tag/提示词等附属任务：不进主回复、不推 Bark，只在悬浮窗/画中画显示
+    const isAuxGen = isGen && isImgCaller;
+    const isMainGen = isGen && !isAuxGen;
+    const isDraw = isDrawUrl;
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
+    let auxJob = null, drawJob = null;
+    if (isAuxGen) auxJob = auxStart('tag', genCaller || '柏宝绘');
+    if (isDraw) drawJob = auxStart('draw', genCaller || '绘图');
     let mySeq = 0, myRound = null;
-    if (isGen) {
+    if (isMainGen) {
         genInFlight++;
         genOpen++;
         mySeq = ++genSeq;
@@ -684,8 +761,8 @@ window.fetch = async function (...args) {
     try {
         const res = await origFetch.apply(this, args);
         if (isPrep) prepActive = Math.max(0, prepActive - 1);
-        if (isGen) genInFlight = Math.max(0, genInFlight - 1);
-        if (isGen && res.status !== 200) {
+        if (isMainGen) genInFlight = Math.max(0, genInFlight - 1);
+        if (isMainGen && res.status !== 200) {
             genOpen = Math.max(0, genOpen - 1);
             if (myRound && !myRound.ms) myRound.ms = Math.round(performance.now() - t0);
             if (mySeq === genSeq) genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
@@ -694,14 +771,24 @@ window.fetch = async function (...args) {
         // 写完聊天/传图也算"这次回复还在忙"（整体耗时算到这些收尾动作为止，不把 6 秒静默确认算进去）
         try { if (REPLY.active && url.indexOf('/api/') !== -1 && /\/api\/(chats\/save|images\/upload|files\/upload)/.test(url)) REPLY.lastBusyPerf = performance.now(); } catch (_) {}
         // 生成类请求：旁路观察（首字 / 报错 / 字数）；genOpen 在 watchGenerate 结束/提前返回时释放
-        if (isGen && res.status === 200) {
+        if (isMainGen && res.status === 200) {
             try { watchGenerate(url, res, t0, mySeq, myRound); } catch (_) { genOpen = Math.max(0, genOpen - 1); }
+        }
+        // 柏宝绘自动生成 tag：旁路读完响应再标「已生成 tag（柏宝绘）」，不动主流程、不推 Bark
+        if (auxJob) {
+            const j = auxJob; auxJob = null;
+            if (res && res.status === 200) { try { watchAuxGen(res, j); } catch (_) { auxFinish(j, true); } }
+            else auxFinish(j, false);
+        }
+        if (drawJob) {
+            const j = drawJob; drawJob = null;
+            auxFinish(j, !!(res && res.ok));
         }
         // 注意：流式生成时 fetch 在"开始出字"就返回了，不能当作回复完成
         return res;
     } catch (err) {
         if (isPrep) prepActive = Math.max(0, prepActive - 1);
-        if (isGen) {
+        if (isMainGen) {
             genInFlight = Math.max(0, genInFlight - 1);
             genOpen = Math.max(0, genOpen - 1);
             if (myRound && !myRound.ms) myRound.ms = Math.round(performance.now() - t0);
@@ -710,6 +797,8 @@ window.fetch = async function (...args) {
                 genPhase('fail', { sm: '网络', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
             }
         }
+        if (auxJob) { try { auxFinish(auxJob, false); } catch (_) {} auxJob = null; }
+        if (drawJob) { try { auxFinish(drawJob, false); } catch (_) {} drawJob = null; }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: 'NETWORK_ERR', method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
         throw err;
     }
@@ -735,6 +824,7 @@ function notifyDone(src) {
             REPLY.active = false;
         }
     } catch (_) {}
+    try { AUX.doneUntil = 0; AUX.doneAt = 0; } catch (_) {}   // 主回复刚完成：主状态优先显示，别被附属任务的"已生成"盖住
     try {
         if (GEN.phase !== 'fail') {
             // 单轮时 doneMs 仍用流结束耗时；整体耗时展示走 GEN.reply.totalMs
@@ -778,6 +868,7 @@ function hookEvents() {
                     cancelDone();
                     // 整体回复计时从"用户发送"开始（百宝库多轮请求都算在同一次回复里）
                     try { replyBegin(performance.now(), Date.now()); GEN.reply = null; } catch (_) {}
+                    try { AUX.doneUntil = 0; AUX.doneAt = 0; } catch (_) {}
                     genPhase('sent', { roundNo: 0, caller: '', t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STARTED') {
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
@@ -1799,7 +1890,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.34</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.35</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2043,8 +2134,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.34 已启动（手机端日志窗左上角状态小绿点上移：top 9px→4px，与右上角标签栏对齐）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.34 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.35 已启动（柏宝绘自动生成 tag / 绘图改为附属任务：不推 Bark、不计入主回复；悬浮窗与画中画显示「正在生成 tag（柏宝绘）/已生成 tag」「正在绘图/绘图完成」）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.35 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
