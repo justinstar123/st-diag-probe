@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.35
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.36
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -1835,11 +1835,12 @@ function injectStyles() {
         '#diag-settings-block .diag-ctrl{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0;flex-wrap:nowrap;}',
         /* 选择框 / 数字框 / 文本框：统一 30px 高、圆角、边框、背景，宽度一致对齐 */
         '#diag-settings-block .diag-sel,#diag-settings-block .diag-num,#diag-settings-block .diag-text{height:30px;width:100%;max-width:210px;margin:0;padding:0 9px;border-radius:8px;border:1px solid var(--dg-bd) !important;background:var(--dg-bg) !important;background-image:none !important;color:inherit !important;font-size:12px;font-family:inherit;line-height:1.2;box-shadow:none !important;text-shadow:none !important;outline:none;transition:border-color .15s,background .15s;}',
+        '#diag-settings-block .diag-sel,#diag-settings-block .diag-num{max-width:170px;}',
         '#diag-settings-block .diag-sel:focus,#diag-settings-block .diag-num:focus,#diag-settings-block .diag-text:focus{border-color:#4c9a57 !important;background:var(--dg-bg-h) !important;}',
         '#diag-settings-block select.diag-sel{padding-right:6px;-webkit-appearance:menulist;appearance:auto;}',
         '#diag-settings-block .diag-num{text-align:right;-moz-appearance:textfield;}',
         '#diag-settings-block input[type=number]::-webkit-inner-spin-button,#diag-settings-block input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}',
-        '#diag-settings-block .diag-unit{display:flex;align-items:center;position:relative;width:100%;max-width:210px;flex:0 0 auto;}',
+        '#diag-settings-block .diag-unit{display:flex;align-items:center;position:relative;width:100%;max-width:170px;flex:0 0 auto;}',
         '#diag-settings-block .diag-unit .diag-num{padding-right:26px;}',
         '#diag-settings-block .diag-unit-txt{position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:10px;opacity:.55;pointer-events:none;line-height:1;}',
         /* 开关：与其他控件同高同圆角，开关态绿色 */
@@ -1865,8 +1866,9 @@ function injectStyles() {
         '@media (max-width:768px){',
         '#diag-settings-block .diag-row{grid-template-columns:74px minmax(0,1fr);column-gap:8px;min-height:46px;padding:6px 2px;}',
         '#diag-settings-block .diag-name{font-size:12px;}',
-        '#diag-settings-block .diag-sel,#diag-settings-block .diag-num,#diag-settings-block .diag-text{max-width:100%;height:34px;font-size:12.5px;}',
-        '#diag-settings-block .diag-unit{max-width:100%;}',
+        '#diag-settings-block .diag-text{max-width:100%;height:34px;font-size:12.5px;}',
+        '#diag-settings-block .diag-sel,#diag-settings-block .diag-num{max-width:140px;height:34px;font-size:12.5px;}',
+        '#diag-settings-block .diag-unit{max-width:140px;}',
         '#diag-settings-block .diag-unit .diag-num{padding-right:28px;}',
         '#diag-settings-block .diag-sw{width:72px;height:34px;border-radius:17px;font-size:12.5px;}',
         '#diag-settings-block .diag-btn{height:34px;min-width:70px;padding:0 14px;font-size:12.5px;}',
@@ -1890,7 +1892,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.35</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.36</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2134,8 +2136,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.35 已启动（柏宝绘自动生成 tag / 绘图改为附属任务：不推 Bark、不计入主回复；悬浮窗与画中画显示「正在生成 tag（柏宝绘）/已生成 tag」「正在绘图/绘图完成」）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.35 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.36 已启动（设置面板缩短控件：窗口大小/刷新间隔/日志行数/悬浮窗字号 手机端 140px、PC端 170px，右对齐；Bark 地址保持整行）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.36 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
