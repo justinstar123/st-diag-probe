@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.32
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.33
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -1228,8 +1228,8 @@ function showErrorCard(msg) {
 function ensurePipMedia() {
     if (pipCanvas && pipVideo) return;
     pipCanvas = document.createElement('canvas');
-    // 画中画固定 360x320：宽度和原来竖屏一致，高度从 640 减半到 320
-    pipCanvas.width = 360;
+    // 画中画固定 180x320（窄版竖条）：宽度减半（360→180），高度保持 320
+    pipCanvas.width = 180;
     pipCanvas.height = 320;
     pipCtx = pipCanvas.getContext('2d');
     pipVideo = document.createElement('video');
@@ -1268,9 +1268,38 @@ function wrapLines(ctx, text, x, y, maxW, lineH, maxLines) {
     if (line && lines.length < maxLines) lines.push(line);
     return lines;
 }
+// 窄版换行：优先按「 · 」分隔段折行，避免把词/插件名从中间劈开；单段过长才按字符折
+function wrapSegments(ctx, text, maxW, maxLines) {
+    const segs = String(text || '').split(' · ');
+    const lines = [];
+    let cur = '';
+    const pushCur = () => { if (cur) { lines.push(cur); cur = ''; } };
+    for (let si = 0; si < segs.length; si++) {
+        const seg = segs[si];
+        const test = cur ? (cur + ' · ' + seg) : seg;
+        if (ctx.measureText(test).width <= maxW) { cur = test; continue; }
+        if (!cur && ctx.measureText(seg).width <= maxW) { cur = seg; continue; }
+        // 当前行放不下这一段：先把已攒的行收掉
+        if (cur) pushCur();
+        if (lines.length >= maxLines) break;
+        if (ctx.measureText(seg).width <= maxW) {
+            cur = seg;
+        } else {
+            // 单段自身超宽：按字符折，最多折 2 行
+            const parts = wrapLines(ctx, seg, 0, 0, maxW, 0, 2);
+            for (let i = 0; i < parts.length - 1; i++) {
+                if (lines.length < maxLines) lines.push(parts[i]);
+            }
+            cur = parts.length ? parts[parts.length - 1] : '';
+        }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    return lines.slice(0, maxLines);
+}
 function drawPipCanvas() {
     if (!pipCtx) return;
-    const w = pipCanvas.width, h = pipCanvas.height;   // 360 x 320
+    const w = pipCanvas.width, h = pipCanvas.height;   // 180 x 320（窄版）
+    const narrow = w <= 240;
     pipCtx.fillStyle = '#0a0e14';
     pipCtx.fillRect(0, 0, w, h);
 
@@ -1279,16 +1308,23 @@ function drawPipCanvas() {
     const st = genStageText();
     const col = st.col;
 
-    // 主状态直接置顶（已移除标题栏和右上角闪烁点）；圆点缩小
+    // 主状态置顶；窄版：小圆点 + 小一号字，按「 · 」分段折行
+    const dotX = narrow ? 14 : 20, dotY = narrow ? 18 : 26, dotR = narrow ? 4 : 5;
     pipCtx.fillStyle = col;
     pipCtx.beginPath();
-    pipCtx.arc(20, 26, 5, 0, Math.PI * 2);
+    pipCtx.arc(dotX, dotY, dotR, 0, Math.PI * 2);
     pipCtx.fill();
-    pipCtx.font = 'bold 18px monospace';
-    const mainLines = wrapLines(pipCtx, st.txt, 0, 0, w - 42, 22, 2);
+    const mainX = narrow ? 22 : 34;
+    const mainLH = narrow ? 17 : 22;
+    const mainTop = narrow ? 6 : 10;
+    const mainFont = narrow ? 'bold 12px monospace' : 'bold 18px monospace';
+    pipCtx.font = mainFont;
+    const mainW = w - mainX - (narrow ? 4 : 8);
+    const mainLines = narrow ? wrapSegments(pipCtx, st.txt, mainW, 4) : wrapLines(pipCtx, st.txt, 0, 0, mainW, mainLH, 2);
     pipCtx.fillStyle = (GEN.phase === 'idle') ? '#8b949e' : (GEN.phase === 'fail' ? '#ff9a9a' : '#e6edf3');
-    mainLines.forEach((l, i) => pipCtx.fillText(l, 34, 32 + i * 22));
-    let y = 32 + (mainLines.length - 1) * 22 + 12;
+    const mainBase = mainTop + (narrow ? 12 : 17);
+    mainLines.forEach((l, i) => pipCtx.fillText(l, mainX, mainBase + i * mainLH));
+    let yTop = mainTop + mainLines.length * mainLH;
 
     // 完成时补一行统计明细：
     //  - 多轮回复（百宝库拆段）：每轮耗时 + 末轮输出 Token
@@ -1309,41 +1345,77 @@ function drawPipCanvas() {
             if (arr.length) sub = arr.join(' · ');
         }
         if (sub) {
-            pipCtx.font = '12px monospace';
+            const subLH = narrow ? 12 : 17;
+            pipCtx.font = narrow ? '10px monospace' : '12px monospace';
+            const subLines = narrow
+                ? wrapSegments(pipCtx, sub, w - 16, 3)
+                : wrapLines(pipCtx, sub, 0, 0, w - 28, subLH, 2);
             pipCtx.fillStyle = '#8b949e';
-            pipCtx.fillText(sub, 16, y + 2);
-            y += 18;
+            subLines.forEach((ln, i) => pipCtx.fillText(ln, narrow ? 8 : 16, yTop + (narrow ? 9 : 12) + i * subLH));
+            yTop += subLines.length * subLH + (narrow ? 1 : 2);
         }
     }
 
     // 分隔
+    const divY = yTop + (narrow ? 4 : 6);
     pipCtx.strokeStyle = 'rgba(126,231,135,.18)';
-    pipCtx.beginPath(); pipCtx.moveTo(12, y); pipCtx.lineTo(w - 12, y); pipCtx.stroke();
-    y += 19;
-
-    // 阶段记录（紧凑：按可用高度最多 4 条）
+    pipCtx.beginPath(); pipCtx.moveTo(narrow ? 8 : 12, divY); pipCtx.lineTo(w - (narrow ? 8 : 12), divY); pipCtx.stroke();
+    const headBase = divY + (narrow ? 11 : 16);
     pipCtx.fillStyle = '#8b949e';
-    pipCtx.font = '12px monospace';
-    pipCtx.fillText('阶段记录', 14, y);
-    y += 17;
+    pipCtx.font = narrow ? '10px monospace' : '12px monospace';
+    pipCtx.fillText('阶段记录', narrow ? 9 : 14, headBase);
+    const tlTop = headBase + (narrow ? 2 : 5);
     const tl = GEN.tl || [];
-    pipCtx.font = '13px monospace';
+    const footerTop = h - 24;
     if (!tl.length) {
         pipCtx.fillStyle = '#5b6570';
-        pipCtx.fillText('还没有发送过消息', 16, y);
+        pipCtx.font = narrow ? '10px monospace' : '13px monospace';
+        pipCtx.fillText('还没有发送过消息', narrow ? 11 : 16, tlTop + (narrow ? 11 : 15));
+    } else if (narrow) {
+        // 窄版：优先一行；放不下就在「·」处折成两行（如「第2轮（柏宝书）」/「·请求上游」），从最新往前装
+        const lh = 13, font = '10px monospace', maxW = w - 22;
+        pipCtx.font = font;
+        const picked = [];
+        let used = 0, avail = footerTop - 3 - tlTop;
+        for (let i = tl.length - 1; i >= 0 && picked.length < 4; i--) {
+            const e = tl[i];
+            const full = e.t + ' ' + e.n;
+            let lines;
+            if (pipCtx.measureText(full).width <= maxW) lines = [full];
+            else {
+                const dot = e.n.indexOf('·');
+                if (dot > 0) {
+                    const l1 = e.t + ' ' + e.n.slice(0, dot);
+                    const l2 = e.n.slice(dot);
+                    if (pipCtx.measureText(l1).width <= maxW && pipCtx.measureText(l2).width <= maxW) lines = [l1, l2];
+                }
+                if (!lines) lines = wrapLines(pipCtx, full, 0, 0, maxW, lh, 2);
+            }
+            const gap = picked.length ? 2 : 0;
+            const need = lines.length * lh + gap;
+            if (picked.length && used + need > avail) break;
+            picked.unshift({ lines: lines, on: i === tl.length - 1 });
+            used += need;
+        }
+        let ty = tlTop + 1;
+        picked.forEach((it, idx) => {
+            pipCtx.fillStyle = it.on ? col : '#7d8791';
+            it.lines.forEach((ln, j) => pipCtx.fillText(ln, 11, ty + 10 + j * lh));
+            ty += it.lines.length * lh + (idx < picked.length - 1 ? 2 : 0);
+        });
     } else {
-        const footerTop = h - 24;
-        const maxShow = Math.max(1, Math.min(4, Math.floor((footerTop - 6 - y) / 17) + 1));
+        // 宽版（保留）：按可用高度最多 4 条；太长自动缩小字号
+        const maxShow = Math.max(1, Math.min(4, Math.floor((footerTop - 6 - tlTop - 8) / 17) + 1));
         const show = tl.slice(-maxShow);
+        let ty = tlTop + 10;
         show.forEach((e, i) => {
             const on = (i === show.length - 1);
             pipCtx.fillStyle = on ? col : '#7d8791';
             const label = e.t + '  ' + e.n;
             pipCtx.font = '13px monospace';
             if (pipCtx.measureText(label).width > w - 32) pipCtx.font = '11px monospace';
-            else if (pipCtx.measureText(label).width > w - 32) pipCtx.font = '10px monospace';
-            pipCtx.fillText(label, 16, y);
-            y += 17;
+            pipCtx.fillText(label, 16, ty);
+            ty += 17;
         });
     }
 
@@ -1351,13 +1423,13 @@ function drawPipCanvas() {
     pipCtx.fillStyle = 'rgba(0,0,0,.5)';
     pipCtx.fillRect(0, h - 24, w, 24);
     pipCtx.fillStyle = '#7ee787';
-    pipCtx.font = '11px monospace';
-    pipCtx.fillText(isPipActive ? '画中画运行中 · 每秒刷新' : '画中画未激活', 12, h - 7);
-
+    pipCtx.font = narrow ? '9px monospace' : '11px monospace';
+    pipCtx.fillText(isPipActive ? '画中画运行中 · 每秒刷新' : '画中画未激活', narrow ? 8 : 12, h - 8);
 }
+
 function applyPipDims() {
     if (!pipCanvas) return;
-    pipCanvas.width = 360;
+    pipCanvas.width = 180;
     pipCanvas.height = 320;
     drawPipCanvas();
 }
@@ -1727,7 +1799,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.32</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.33</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1971,8 +2043,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.32 已启动（悬浮球记住停靠边与纵向位置：拖拽松手保存 orbDock/orbY，开酒馆自动恢复并随屏幕高度按比例适配）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.32 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.33 已启动（画中画窄版 180x320：宽度减半，主状态/统计/阶段记录分段折行，保留第N轮（插件）标注）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.33 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
