@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.31
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.32
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -20,7 +20,7 @@ const KEY = 'diag6666';
 const SERVER_LATEST = '1.7.8';   // 后端最新版本（面板对比显示"最新/有新版"）
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
-const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console', logFont: 'auto' };
+const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console', logFont: 'auto', orbDock: 'right', orbY: 0.45 };
 function cfg() {
     extension_settings[MODULE] = extension_settings[MODULE] || {};
     for (const k of Object.keys(defaults)) {
@@ -1557,8 +1557,29 @@ document.addEventListener('touchend', (e) => {
     if (tapOnOwnPanel(tp.clientX, tp.clientY)) return;
     if (orbRectHit(tp.clientX, tp.clientY)) orbTap('doc-touchend');
 }, true);
+function loadOrbState() {
+    try {
+        const c = cfg();
+        orbState.dock = (c.orbDock === 'left') ? 'left' : 'right';
+        const r = Number(c.orbY);
+        const ratio = (isFinite(r) && r >= 0 && r <= 1) ? r : 0.45;
+        orbState.y = Math.round(ratio * window.innerHeight);
+    } catch (_) {}
+}
+function saveOrbState() {
+    try {
+        const c = cfg();
+        c.orbDock = (orbState.dock === 'left') ? 'left' : 'right';
+        c.orbY = Math.max(0, Math.min(1, orbState.y / Math.max(1, window.innerHeight)));
+        save();
+    } catch (_) {}
+}
+function clampOrbY() {
+    orbState.y = Math.max(0, Math.min(Math.max(0, window.innerHeight - ORB_H), orbState.y));
+}
 function applyOrbPos() {
     if (!orbEl) return;
+    clampOrbY();
     orbEl.style.top = orbState.y + 'px';
     orbEl.style.right = orbState.dock === 'right'? '0px': 'auto';
     orbEl.style.left = orbState.dock === 'left'? '0px': 'auto';
@@ -1575,6 +1596,7 @@ function setOrbVisible(v) {
 }
 function buildOrb() {
     if (orbEl) return;
+    loadOrbState();
     orbEl = document.createElement('div');
     orbEl.id = 'diag-orb';
     orbEl.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#9aa4ae" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 20.4 7v10L12 21.4 3.6 17V7z"/><path d="M9.6 10.6 12 13l-2.4 2.4"/><path d="M13.4 15.4h3"/></svg>';
@@ -1620,6 +1642,7 @@ function buildOrb() {
         else orbState.dock = right < left ? 'right': 'left';
         orbState.y = Math.max(0, Math.min(window.innerHeight - ORB_H, parseFloat(orbEl.style.top) || orbState.y));
         applyOrbPos();
+        saveOrbState();
     }
     orbEl.addEventListener('pointerup', onUp);
     orbEl.addEventListener('pointercancel', onUp);
@@ -1704,7 +1727,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.31</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.32</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1948,8 +1971,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.31 已启动（第N轮标注调用插件名：抓生成请求调用栈识别第三方插件，显示「第2轮（柏宝书）」）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.31 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.32 已启动（悬浮球记住停靠边与纵向位置：拖拽松手保存 orbDock/orbY，开酒馆自动恢复并随屏幕高度按比例适配）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.32 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
