@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.23
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.24
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -131,6 +131,18 @@ let lastUserSentAt = 0; // 最近一次"用户真正发送消息"（MESSAGE_SENT
 let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
 let doneTimer = null; // 完成确认的静默计时器
 const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
+// 一次"用户发送 → 最终完成"的整体记录：百宝库可能拆成多轮生成请求，单轮 GEN.t0 代表不了整体耗时
+const REPLY = { active: false, startPerf: 0, startWall: 0, rounds: [], lastBusyPerf: 0 };
+function replyBegin(perfNow, wallNow) {
+    REPLY.active = true;
+    REPLY.startPerf = perfNow;
+    REPLY.startWall = wallNow;
+    REPLY.rounds = [];
+    REPLY.lastBusyPerf = perfNow;
+}
+function replyTouchBusy() {
+    if (REPLY.active) REPLY.lastBusyPerf = performance.now();
+}
 
 // 候选完成：先等 6 秒看会不会又开一轮（百宝库自动续写时每轮之间只隔 0~1 秒）
 function candidateDone(src) {
@@ -186,7 +198,13 @@ function genStageText() {
     }
     if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(el(GEN.t0)), col: col };
     if (GEN.phase === 'done') {
-        const total = Math.max(0, GEN.doneMs) || el(GEN.t0);
+        const rep = GEN.reply;
+        // 多轮（百宝库拆成多段请求）：整体耗时 + 主生成（第一段，通常对应酒馆消息上的那个秒数）
+        if (rep && rep.rounds && rep.rounds.length > 1) {
+            const mainMs = rep.rounds[0].ms || 0;
+            return { txt: '完成 ' + s1(rep.totalMs) + (mainMs ? ' · 主生成 ' + s1(mainMs) : ''), col: col };
+        }
+        const total = (rep && rep.totalMs) || Math.max(0, GEN.doneMs) || el(GEN.t0);
         const st = GEN.stat;
         const bits = [];
         // 流式逐段返回时才分开显示首字；整段返回（非流式）首字≈总耗时，没必要重复
@@ -347,7 +365,7 @@ function _fmtTok(n) {
 }
 
 // 生成类请求的旁路观察：测首包/正文首字 + 识别"上游报错但 HTTP 仍是 200" + 解析帧/真 Token/速度
-function watchGenerate(url, res, t0, mySeq) {
+function watchGenerate(url, res, t0, mySeq, round) {
     const alive = () => mySeq === genSeq;   // 只有当前轮次的流能改阶段，旧轮残留流只记释放
     let released = false;
     const release = () => { if (!released) { released = true; genOpen = Math.max(0, genOpen - 1); } };
@@ -435,10 +453,12 @@ function watchGenerate(url, res, t0, mySeq) {
                 snippet = head.slice(0, 160);
             }
             snippet = snippet.replace(/\\[nrt]/g, ' ').replace(/\s+/g, ' ').replace(/["{}]/g, '').trim().slice(0, 130);
-            genPhase('fail', { sm: code, note: snippet.slice(0, 60), doneMs: Math.round(performance.now() - t0) });
+            const msErr = Math.round(performance.now() - t0);
+            if (round && !round.ms) round.ms = msErr;
+            genPhase('fail', { sm: code, note: snippet.slice(0, 60), doneMs: msErr });
             push({
                 t: now(), kind: 'fail',
-                ms: Math.round(performance.now() - t0),
+                ms: msErr,
                 sm: code,
                 note: snippet || '上游返回错误',
                 url: url.split('?')[0],
@@ -447,8 +467,10 @@ function watchGenerate(url, res, t0, mySeq) {
         }
         // 上游 200 但一个字都没有：按空回复失败处理，别误报"完成"
         if (ended && !head.trim()) {
-            genPhase('fail', { sm: '空回复', note: '上游返回空内容', doneMs: Math.round(performance.now() - t0) });
-            push({ t: now(), kind: 'fail', ms: Math.round(performance.now() - t0), sm: '空回复', note: '上游返回空内容', url: url.split('?')[0] });
+            const msEmpty = Math.round(performance.now() - t0);
+            if (round && !round.ms) round.ms = msEmpty;
+            genPhase('fail', { sm: '空回复', note: '上游返回空内容', doneMs: msEmpty });
+            push({ t: now(), kind: 'fail', ms: msEmpty, sm: '空回复', note: '上游返回空内容', url: url.split('?')[0] });
             return;
         }
         if (ended) {
@@ -471,6 +493,12 @@ function watchGenerate(url, res, t0, mySeq) {
                 if (usage.inTok > 0) parts.push('发送 ' + _fmtTok(usage.inTok) + ' tok');
                 try { push({ t: now(), kind: 'stats', note: parts.join(' · ') }); } catch (_) {}
             }
+            if (round) {
+                round.ms = totalMs; round.outTok = outTok; round.actual = actualOut > 0; round.speed = speed;
+                round.frames = frames; round.inTok = usage.inTok || 0; round.cached = usage.cached || 0;
+                round.firstMs = fms; round.progressive = prog;
+            }
+            REPLY.lastBusyPerf = performance.now();
             genPhase('generated', { doneMs: totalMs, chars: outChars, stat: stat });
             candidateDone('gen-end');
         }
@@ -526,7 +554,9 @@ function watchGenerate(url, res, t0, mySeq) {
             if (done) return;
             done = true; release();
             const ms = Math.round(performance.now() - t0);
+            if (round && !round.ms) round.ms = ms;
             if (alive()) {
+                REPLY.lastBusyPerf = performance.now();
                 if (outChars > 0 || firstContentMs > 0) {
                     // 已经读到正文后中途断开：才算真断流失败
                     genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
@@ -551,12 +581,20 @@ window.fetch = async function (...args) {
     const isGen = url.indexOf('/chat-completions/generate') !== -1;
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
-    let mySeq = 0;
+    let mySeq = 0, myRound = null;
     if (isGen) {
         genInFlight++;
         genOpen++;
         mySeq = ++genSeq;
         cancelDone();
+        // 整体回复计时：用户发送（MESSAGE_SENT）为起点；没有 MESSAGE_SENT（如滑动重生成）就以下载请求发出为起点
+        try {
+            const staleReply = REPLY.active && REPLY.rounds.length > 0 && REPLY.rounds.every(r => r && r.ms > 0) && (Date.now() - REPLY.lastBusyPerf > 120000);
+            if (!REPLY.active || staleReply) { replyBegin(t0, tWall); GEN.reply = null; }
+            myRound = { startPerf: t0, startWall: tWall, ms: 0, outTok: 0, actual: false, speed: 0, frames: 0, inTok: 0, seq: mySeq };
+            REPLY.rounds.push(myRound);
+            REPLY.lastBusyPerf = t0;
+        } catch (_) {}
         // 注意：阶段计时统一用墙钟 Date.now()，t0 是 performance.now() 只用于算耗时 ms，不能塞给 GEN.t0
         genPhase('wait', { t0: tWall, chars: 0, thinkChars: 0, frames: 0, firstContentMs: 0, doneMs: 0, sm: '', note: '', stat: null });
         try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' }); } catch (_) {}
@@ -567,12 +605,15 @@ window.fetch = async function (...args) {
         if (isGen) genInFlight = Math.max(0, genInFlight - 1);
         if (isGen && res.status !== 200) {
             genOpen = Math.max(0, genOpen - 1);
+            if (myRound && !myRound.ms) myRound.ms = Math.round(performance.now() - t0);
             if (mySeq === genSeq) genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
         }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
+        // 写完聊天/传图也算"这次回复还在忙"（整体耗时算到这些收尾动作为止，不把 6 秒静默确认算进去）
+        try { if (REPLY.active && url.indexOf('/api/') !== -1 && /\/api\/(chats\/save|images\/upload|files\/upload)/.test(url)) REPLY.lastBusyPerf = performance.now(); } catch (_) {}
         // 生成类请求：旁路观察（首字 / 报错 / 字数）；genOpen 在 watchGenerate 结束/提前返回时释放
         if (isGen && res.status === 200) {
-            try { watchGenerate(url, res, t0, mySeq); } catch (_) { genOpen = Math.max(0, genOpen - 1); }
+            try { watchGenerate(url, res, t0, mySeq, myRound); } catch (_) { genOpen = Math.max(0, genOpen - 1); }
         }
         // 注意：流式生成时 fetch 在"开始出字"就返回了，不能当作回复完成
         return res;
@@ -581,6 +622,7 @@ window.fetch = async function (...args) {
         if (isGen) {
             genInFlight = Math.max(0, genInFlight - 1);
             genOpen = Math.max(0, genOpen - 1);
+            if (myRound && !myRound.ms) myRound.ms = Math.round(performance.now() - t0);
             if (mySeq === genSeq) {
                 genStoppedAt = Date.now(); cancelDone();
                 genPhase('fail', { sm: '网络', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
@@ -596,11 +638,40 @@ function notifyDone(src) {
     const t = Date.now();
     if (t - lastDoneAt < 5000) return;
     lastDoneAt = t;
+    // 收口"整体回复"计时：起点=用户发送，终点=最后一次有效活动（生成结束/写聊天/传图），不把 6 秒静默确认算进去
+    try {
+        if (REPLY.active) {
+            const nowPerf = performance.now();
+            let endPerf = REPLY.lastBusyPerf || nowPerf;
+            if (nowPerf - endPerf > DONE_QUIET_MS + 2500) endPerf = Math.max(endPerf, nowPerf - DONE_QUIET_MS);
+            const totalMs = Math.max(1, Math.round(endPerf - REPLY.startPerf));
+            const rounds = REPLY.rounds.filter(r => r && r.ms > 0).map(r => ({
+                ms: Math.round(r.ms), outTok: r.outTok || 0, actual: !!r.actual, speed: r.speed || 0,
+                frames: r.frames || 0, inTok: r.inTok || 0, firstMs: r.firstMs || 0, progressive: !!r.progressive
+            }));
+            GEN.reply = { totalMs: totalMs, rounds: rounds, startWall: REPLY.startWall };
+            REPLY.active = false;
+        }
+    } catch (_) {}
     try {
         if (GEN.phase !== 'fail') {
-            // 优先用流结束那一刻算好的真实生成耗时，别把"等写入/静默确认"的 6 秒算进去
+            // 单轮时 doneMs 仍用流结束耗时；整体耗时展示走 GEN.reply.totalMs
             const keepDur = (GEN.doneMs > 0) ? GEN.doneMs : Math.max(0, t - (GEN.t0 && GEN.t0 <= t ? GEN.t0 : t));
             genPhase('done', { doneMs: keepDur });
+        }
+    } catch (_) {}
+    // 多轮回复（百宝库把一次回复拆成几段请求）：额外记一条整体统计，说明酒馆秒数（第一段）与整体耗时的关系
+    try {
+        const rep = GEN.reply;
+        if (rep && rep.rounds && rep.rounds.length > 1) {
+            const sum = rep.rounds.reduce((a, r) => a + r.ms, 0);
+            const tail = Math.max(0, rep.totalMs - sum);
+            const lastR = rep.rounds[rep.rounds.length - 1];
+            const parts = ['整体 ' + (rep.totalMs / 1000).toFixed(1) + 's'];
+            parts.push('共' + rep.rounds.length + '轮：' + rep.rounds.map(r => (r.ms / 1000).toFixed(1) + 's').join(' + ') + (tail > 500 ? ' + 收尾 ' + (tail / 1000).toFixed(1) + 's' : ''));
+            if (lastR.outTok > 0) parts.push('末轮 输出 ' + (lastR.actual ? '' : '~') + _fmtTok(lastR.outTok) + ' tok' + (lastR.speed ? ' · ' + lastR.speed + ' tok/s' : ''));
+            if (lastR.inTok > 0) parts.push('发送 ' + _fmtTok(lastR.inTok) + ' tok');
+            push({ t: now(), kind: 'stats', note: parts.join(' · ') });
         }
     } catch (_) {}
     pipDoneUntil = t + 20000;
@@ -623,6 +694,8 @@ function hookEvents() {
                 if (name === 'MESSAGE_SENT') {
                     lastUserSentAt = Date.now();
                     cancelDone();
+                    // 整体回复计时从"用户发送"开始（百宝库多轮请求都算在同一次回复里）
+                    try { replyBegin(performance.now(), Date.now()); GEN.reply = null; } catch (_) {}
                     genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STARTED') {
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
@@ -651,7 +724,7 @@ function hookEvents() {
                     const ctx2 = getContext();
                     const list = ctx2.chat || [];
                     const last = list[list.length - 1];
-                    if (last && last.is_user !== true) { genForceFinish(); candidateDone('message'); }
+                    if (last && last.is_user !== true) { try { replyTouchBusy(); } catch (_) {} genForceFinish(); candidateDone('message'); }
                 } catch (_) {}
             });
         }
@@ -1135,17 +1208,28 @@ function drawPipCanvas() {
     mainLines.forEach((l, i) => pipCtx.fillText(l, 34, 32 + i * 22));
     let y = 32 + (mainLines.length - 1) * 22 + 12;
 
-    // 完成时补一行统计明细：输出 Token / 帧数 / 发送 Token（首字、总耗时、速度在主状态里）
-    if (GEN.phase === 'done' && GEN.stat) {
-        const s2 = GEN.stat;
-        const sub = [];
-        if (s2.outTok > 0) sub.push('输出 ' + (s2.actual ? '' : '~') + _fmtTok(s2.outTok) + ' tok');
-        if (s2.frames > 0) sub.push(s2.frames + ' 帧');
-        if (s2.inTok > 0) sub.push('发送 ' + _fmtTok(s2.inTok) + ' tok');
-        if (sub.length) {
+    // 完成时补一行统计明细：
+    //  - 多轮回复（百宝库拆段）：每轮耗时 + 末轮输出 Token
+    //  - 单轮回复：输出 Token / 帧数 / 发送 Token（首字、总耗时、速度在主状态里）
+    if (GEN.phase === 'done') {
+        const rep = GEN.reply;
+        let sub = '';
+        if (rep && rep.rounds && rep.rounds.length > 1) {
+            const lastR = rep.rounds[rep.rounds.length - 1];
+            sub = '共' + rep.rounds.length + '轮 ' + rep.rounds.map(r => (r.ms / 1000).toFixed(1) + 's').join(' + ');
+            if (lastR.outTok > 0) sub += ' · 末轮 ' + (lastR.actual ? '' : '~') + _fmtTok(lastR.outTok) + ' tok';
+        } else if (GEN.stat) {
+            const s2 = GEN.stat;
+            const arr = [];
+            if (s2.outTok > 0) arr.push('输出 ' + (s2.actual ? '' : '~') + _fmtTok(s2.outTok) + ' tok');
+            if (s2.frames > 0) arr.push(s2.frames + ' 帧');
+            if (s2.inTok > 0) arr.push('发送 ' + _fmtTok(s2.inTok) + ' tok');
+            if (arr.length) sub = arr.join(' · ');
+        }
+        if (sub) {
             pipCtx.font = '12px monospace';
             pipCtx.fillStyle = '#8b949e';
-            pipCtx.fillText(sub.join(' · '), 16, y + 2);
+            pipCtx.fillText(sub, 16, y + 2);
             y += 18;
         }
     }
@@ -1534,7 +1618,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.23</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.24</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1718,8 +1802,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.23 已启动（修复 Bark 重复推送：完成事件带 bark 标记+genStart，新增在线心跳；旁路读流被中止不再误报失败）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.23 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.24 已启动（整体耗时统计：从发送到写聊天/传图完成，多轮请求显示整体+主生成+每轮耗时）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.24 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
