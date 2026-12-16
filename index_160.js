@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.8
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.9
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -157,17 +157,27 @@ function genPhase(p, extra) {
         }
     }
 }
+// 状态点颜色：空闲绿 / 回复中黄 / 完成蓝 / 失败红
+function genDotColor() {
+    if (GEN.phase === 'fail') return '#f85149';
+    if (GEN.phase === 'done') return '#58a6ff';
+    if (GEN.phase === 'idle') return '#3fb950';
+    return '#e3b341';
+}
 function genStageText() {
-    const f1 = () => (Date.now() - GEN.at) / 1000;
     const s1 = (ms) => ((ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's');
-    if (GEN.phase === 'idle') return { txt: '空闲 · 还没发消息', col: '#5b6570' };
-    if (GEN.phase === 'sent') return { txt: '已发送 · ' + (prepActive > 0 ? '前置处理中（统计/记忆）' : '准备请求上游') + ' ' + f1().toFixed(0) + 's', col: '#8fb3d9' };
-    if (GEN.phase === 'wait') return { txt: '已请求上游 · 等待响应 ' + s1(Date.now() - GEN.t0) + (prepActive > 0 ? '（前置处理中）' : ''), col: '#d9c26a' };
-    if (GEN.phase === 'receiving') return { txt: '上游已响应 · 正在输出' + (GEN.chars ? ' 约' + GEN.chars + '字符' : '') + ' ' + s1(Date.now() - GEN.t0), col: '#6fd08c' };
-    if (GEN.phase === 'generated') return { txt: '已生成 · 等待写入聊天 ' + s1(Date.now() - GEN.t0), col: '#6fd08c' };
-    if (GEN.phase === 'done') return { txt: '完成 · 用时 ' + s1(GEN.doneMs || (Date.now() - GEN.t0)), col: '#6fd08c' };
-    if (GEN.phase === 'fail') return { txt: '失败' + (GEN.sm ? ' ' + GEN.sm : '') + (GEN.note ? ' · ' + GEN.note : ''), col: '#e06c75' };
-    return { txt: '', col: '#5b6570' };
+    const col = genDotColor();
+    if (GEN.phase === 'idle') return { txt: '空闲', col: col };
+    if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(Date.now() - GEN.at), col: col };
+    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(Date.now() - GEN.t0), col: col };
+    if (GEN.phase === 'receiving') {
+        const n = GEN.chars || 0;
+        return { txt: '输出中 ' + (n ? (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n)) + '字 ' : '') + s1(Date.now() - GEN.t0), col: col };
+    }
+    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(Date.now() - GEN.t0), col: col };
+    if (GEN.phase === 'done') return { txt: '完成 ' + s1(GEN.doneMs || (Date.now() - GEN.t0)), col: col };
+    if (GEN.phase === 'fail') return { txt: '失败' + (GEN.sm ? ' ' + GEN.sm : ''), col: col };
+    return { txt: '空闲', col: col };
 }
 
 // 生成类请求的旁路观察：测首字 + 识别"上游报错但 HTTP 仍是 200" + 统计输出字符数
@@ -355,15 +365,14 @@ function buildConsoleWindow() {
         win.id = 'diag-console-win';
         win.style.cssText = `margin:0;padding:0;position:fixed;right:16px;bottom:80px;left:auto;top:auto;width:${d.w};height:${d.h};max-width:calc(100vw - 12px);max-height:calc(100vh - 90px);z-index:2147483000;background:rgba(12,14,20,.97);color:#c9d1d9;border:1px solid rgba(120,200,120,.45);border-radius:14px;flex-direction:column;overflow:hidden;box-shadow:0 10px 34px rgba(0,0,0,.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);`;
         win.innerHTML =
-            '<div class="dc-drag" title="按住拖动窗口" style="position:absolute;left:0;top:0;width:24px;height:24px;display:flex;align-items:flex-start;justify-content:flex-start;padding:3px;box-sizing:border-box;cursor:move;touch-action:none;z-index:3;">'+
-            '<span style="width:5px;height:5px;border-radius:50%;background:rgba(46,104,60,.95);display:block;"></span>'+
+            '<div class="dc-drag" title="按住拖动窗口（点色=状态：绿空闲/黄回复中/蓝完成/红出错）" style="position:absolute;left:0;top:0;width:30px;height:30px;cursor:move;touch-action:none;z-index:4;">'+
+            '<span class="dc-drag-dot" style="position:absolute;left:9px;top:9px;width:6px;height:6px;border-radius:50%;background:#3fb950;display:block;box-shadow:0 0 5px rgba(63,185,80,.55);"></span>'+
             '</div>'+
             '<div class="dc-tabs" style="display:flex;justify-content:flex-end;gap:5px;padding:2px 5px 2px 28px;background:rgba(0,0,0,.35);font-size:9px;flex-shrink:0;z-index:2;">'+
             '<span class="dc-tab" data-tab="log" style="cursor:pointer;padding:1px 6px;border-radius:4px;">事件</span>'+
             '<span class="dc-tab" data-tab="console" style="cursor:pointer;padding:1px 6px;border-radius:4px;">控制台</span>'+
             '</div>'+
-            '<div class="dc-stage" style="display:flex;align-items:center;gap:5px;padding:2px 6px;background:rgba(26,36,30,.85);font-size:9px;color:#c3d0c8;flex-shrink:0;z-index:2;">'+
-            '<span class="dc-stage-dot" style="width:5px;height:5px;border-radius:50%;background:#5b6570;display:inline-block;flex-shrink:0;"></span>'+
+            '<div class="dc-stage" style="display:flex;align-items:center;padding:3px 8px 3px 10px;background:rgba(26,36,30,.85);font-size:10px;color:#c3d0c8;flex-shrink:0;z-index:2;">'+
             '<span class="dc-stage-text" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">空闲</span>'+
             '</div>'+
             '<div class="dc-bodywrap" style="position:relative;flex:1;overflow:hidden;">'+
@@ -427,14 +436,14 @@ function buildConsoleWindow() {
         }));
         paintTabs();
         const stageEl = win.querySelector('.dc-stage-text');
-        const stageDot = win.querySelector('.dc-stage-dot');
+        const dragDotEl = win.querySelector('.dc-drag-dot');
         const paintStage = () => {
             try {
                 // 完成/失败状态显示 5 分钟后自动回落到空闲，免得一直挂着旧结果
                 if ((GEN.phase === 'done' || GEN.phase === 'fail') && Date.now() - GEN.at > 300000) genPhase('idle', {});
                 const st = genStageText();
                 if (stageEl && stageEl.textContent !== st.txt) stageEl.textContent = st.txt;
-                if (stageDot) stageDot.style.background = st.col;
+                if (dragDotEl) { dragDotEl.style.background = st.col; dragDotEl.style.boxShadow = '0 0 5px ' + st.col; }
             } catch (_) {}
         };
         paintStage();
@@ -568,7 +577,7 @@ function buildConsoleWindow() {
         // 没有顶栏：单击日志区域 = 收起窗口并进入画中画（刚拖过的不算）
         win.addEventListener('click', (e) => {
             const tgt = e.target;
-            if (tgt && tgt.classList && (tgt.classList.contains('dc-drag') || tgt.classList.contains('dc-resize'))) return;
+            if (tgt && tgt.classList && (tgt.classList.contains('dc-drag') || tgt.classList.contains('dc-drag-dot') || tgt.classList.contains('dc-resize'))) return;
             if (tgt && tgt.parentElement && tgt.parentElement.classList && tgt.parentElement.classList.contains('dc-resize')) return;
             if (tgt && tgt.classList && tgt.classList.contains('dc-tab')) return;
             if (Date.now() - lastDragEnd < 450) return;
@@ -1151,7 +1160,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.8</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.9</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1280,8 +1289,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.8 已启动（完成改为静默确认：6秒内无新一轮才算完成）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.8 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.9 已启动（状态点并入左上拖动点+状态文字简略）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.9 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
