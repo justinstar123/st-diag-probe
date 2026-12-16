@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.22
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.23
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -525,11 +525,17 @@ function watchGenerate(url, res, t0, mySeq) {
         }).catch(() => {
             if (done) return;
             done = true; release();
-            // 输出中途断开/流被中断：按网络失败显示，避免误报完成
             const ms = Math.round(performance.now() - t0);
             if (alive()) {
-                genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
-                push({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
+                if (outChars > 0 || firstContentMs > 0) {
+                    // 已经读到正文后中途断开：才算真断流失败
+                    genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
+                    push({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
+                } else {
+                    // 还没读到正文就被中止：多半是百宝库接管 / ST 主动取消（非流式响应被 abort），不算失败
+                    // 否则会误报「网络失败」并触发一条错误的 Bark，真正的完成交给事件钩子判断
+                    try { push({ t: now(), kind: 'stage', note: '旁路读流被中止（接管/取消），不算失败' }); } catch (_) {}
+                }
             }
         });
     };
@@ -599,7 +605,9 @@ function notifyDone(src) {
     } catch (_) {}
     pipDoneUntil = t + 20000;
     try { startPipLoops(); } catch (_) {}
-    try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成'}); } catch (_) {}
+    // 标记 bark:true，后端只对这条"真正完成"事件推 Bark（普通 GENERATION_ENDED 事件不推）；
+    // genStart 让后端判断"同一次生成是否已经由页面离线时的服务端监听推过了"，避免重复推送
+    try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成', bark: true, genStart: Math.round(GEN.t0 || 0) }); } catch (_) {}
     try { flushServer(); } catch (_) {}
 }
 
@@ -1526,7 +1534,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.22</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.23</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1710,8 +1718,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.22 已启动（已响应未出正文统一显示「上游已响应 等待输出 Xs」，不再显示思考中/等首字：酒馆可能过滤原生思维链）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.22 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.23 已启动（修复 Bark 重复推送：完成事件带 bark 标记+genStart，新增在线心跳；旁路读流被中止不再误报失败）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.23 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
@@ -1729,6 +1737,17 @@ function boot() {
     detectServer();
     setInterval(() => { if (serverMode !== true) detectServer(); }, 30000);
     setInterval(flushServer, 4000);
+    // 在线心跳：页面活着时每 10 秒告诉后端一次；后端看到心跳就把完成推送交给前端，自己在日志监听里不再抢推
+    try {
+        const sendAlive = () => {
+            try {
+                if (document.visibilityState && document.visibilityState !== 'visible') return;
+                window.fetch(`/api/plugins/diag/alive?key=${KEY}`, { method: 'GET' }).catch(() => {});
+            } catch (_) {}
+        };
+        sendAlive();
+        setInterval(sendAlive, 10000);
+    } catch (_) {}
     // 观察"停止生成"按钮：它从有到无 = 这一轮真正生成结束（最可靠的完成信号）
     let lastStopVisible = false;
     setInterval(() => {
