@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.27
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.28
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -17,7 +17,7 @@ const MODULE = 'diag-probe';
 const LS_KEY = 'diag_probe_log';
 const LS_MAX = 2000;
 const KEY = 'diag6666';
-const SERVER_LATEST = '1.7.7';   // 后端最新版本（面板对比显示"最新/有新版"）
+const SERVER_LATEST = '1.7.8';   // 后端最新版本（面板对比显示"最新/有新版"）
 const startedAt = new Date().toLocaleString('zh-CN', { hour12: false });
 
 const defaults = { refreshMs: 2500, consoleLines: 200, winSize: 's', winSizeV2: false, winSizeV3: false, winOrient: 'v', pipOrient: 'h', winW: 0, winH: 0, winX: -1, winY: -1, autoPip: false, showOrb: true, pipOn: false, winTab: 'console', logFont: 'auto' };
@@ -1618,7 +1618,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.27</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.28</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1862,8 +1862,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.27 已启动（重启按钮状态加 15 秒倒计时：已触发·N秒后刷新→已重启·请刷新页面）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.27 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.28 已启动（Bark 静音参数修正为 sound=silence、SERVER_LATEST=1.7.8）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.28 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
