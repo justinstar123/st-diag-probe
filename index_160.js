@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.18
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.19
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -124,7 +124,9 @@ const origFetch = window.fetch;
 // ---------- 生成阶段状态（日志窗顶部状态条用） ----------
 const GEN = { phase: 'idle', t0: 0, chars: 0, doneMs: 0, sm: '', note: '', at: 0 };
 let prepActive = 0;   // 正在飞的"前置处理"请求数（token 统计 / 向量 / stats）
-let genInFlight = 0;  // 正在飞的生成请求数
+let genInFlight = 0;  // 等待响应头的生成请求数
+let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
+let genSeq = 0;       // 生成轮次序号：只允许"当前这一轮"的响应改写阶段，旧轮残留流不得覆盖新一轮
 let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
 let doneTimer = null; // 完成确认的静默计时器
 const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
@@ -169,15 +171,17 @@ function genDotColor() {
 function genStageText() {
     const s1 = (ms) => ((ms / 1000).toFixed(ms < 10000 ? 1 : 0) + 's');
     const col = genDotColor();
+    // 统一用墙钟算秒数；t0 异常（0 / 未来值 / 误传 performance.now 基准）时回退到该阶段起点，避免出现十几亿秒
+    const el = (t) => { const b = (t && t <= Date.now()) ? t : (GEN.at || Date.now()); return Math.max(0, Date.now() - b); };
     if (GEN.phase === 'idle') return { txt: '空闲', col: col };
-    if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(Date.now() - GEN.at), col: col };
-    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(Date.now() - GEN.t0), col: col };
+    if (GEN.phase === 'sent') return { txt: '准备中 ' + s1(el(GEN.at)), col: col };
+    if (GEN.phase === 'wait') return { txt: '等上游 ' + s1(el(GEN.t0)), col: col };
     if (GEN.phase === 'receiving') {
         const n = GEN.chars || 0;
-        return { txt: '输出中 ' + (n ? (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n)) + '字 ' : '') + s1(Date.now() - GEN.t0), col: col };
+        return { txt: '输出中 ' + (n ? (n > 999 ? (n / 1000).toFixed(1) + 'k' : String(n)) + '字 ' : '') + s1(el(GEN.t0)), col: col };
     }
-    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(Date.now() - GEN.t0), col: col };
-    if (GEN.phase === 'done') return { txt: '完成 ' + s1(GEN.doneMs || (Date.now() - GEN.t0)), col: col };
+    if (GEN.phase === 'generated') return { txt: '待写入 ' + s1(el(GEN.t0)), col: col };
+    if (GEN.phase === 'done') return { txt: '完成 ' + s1(Math.max(0, GEN.doneMs) || el(GEN.t0)), col: col };
     if (GEN.phase === 'fail') {
         const sm = String(GEN.sm || '');
         if (sm === '网络') return { txt: '失败 网络', col: col };
@@ -188,6 +192,42 @@ function genStageText() {
     return { txt: '空闲', col: col };
 }
 
+// 阶段看门狗：定期校正卡死的状态（日志窗/画中画/事件轮询里都会调）
+function genStageTick() {
+    try {
+        const t = Date.now(), ph = GEN.phase;
+        if (ph === 'idle') return;
+        if ((ph === 'done' || ph === 'fail') && t - GEN.at > 300000) { genPhase('idle', {}); return; }
+        // 等待响应/读流阶段：生成流已不存在（被中止/被百宝库接管/请求没带响应体），别一直挂着"等上游/输出中"
+        if (ph === 'wait' && ((genOpen === 0 && genInFlight === 0 && t - GEN.at > 1500) || t - GEN.at > 900000)) { genPhase('idle', {}); return; }
+        if (ph === 'receiving' && genOpen === 0 && t - GEN.at > 1500) {
+            genPhase('generated', {});
+            candidateDone('stream-gone');
+            return;
+        }
+        if (ph === 'generated' && genOpen === 0 && genInFlight === 0 && !doneTimer && t - GEN.at > 8000) {
+            candidateDone('stale-generated');
+            return;
+        }
+        // 只有事件信号（MESSAGE_SENT / GENERATION_STARTED）却迟迟没有真正的生成请求：别一直"准备中"
+        // 不看 prepActive：百宝库后台 token 统计请求常年不断，会把它卡到 8 分钟
+        if (ph === 'sent' && genInFlight === 0 && genOpen === 0 && t - GEN.at > 15000) { genPhase('idle', {}); }
+    } catch (_) {}
+}
+
+// 收到 GENERATION_ENDED/STOPPED 但还挂着"等上游/输出中"：多半是生成请求被百宝库接管或挂死
+// toIdle=true 用于"被停止"：直接收尾回空闲，不当成完成（后台接管后由 MESSAGE_RECEIVED 再判完成）
+function genForceFinish(toIdle) {
+    try {
+        if (GEN.phase === 'wait' || GEN.phase === 'receiving') {
+            genInFlight = 0; genOpen = 0; genSeq++;
+            if (toIdle) { genPhase('idle', {}); return false; }
+            genPhase('generated', {});
+            return true;
+        }
+    } catch (_) {}
+    return false;
+}
 // 上游报错没带数字码时，按常见文案推断 HTTP 码（401/403/404/400/429/5xx）
 function guessErrCode(text) {
     const s = String(text || '');
@@ -208,23 +248,27 @@ function guessErrCode(text) {
 }
 
 // 生成类请求的旁路观察：测首字 + 识别"上游报错但 HTTP 仍是 200" + 统计输出字符数
-function watchGenerate(url, res, t0) {
-    if (url.indexOf('/chat-completions/generate') === -1) return;
-    if (!res || !res.ok || !res.body || typeof res.clone !== 'function') return;
+function watchGenerate(url, res, t0, mySeq) {
+    const alive = () => mySeq === genSeq;   // 只有当前轮次的流能改阶段，旧轮残留流只记释放
+    let released = false;
+    const release = () => { if (!released) { released = true; genOpen = Math.max(0, genOpen - 1); } };
+    if (url.indexOf('/chat-completions/generate') === -1) { release(); return; }
+    if (!res || !res.ok || !res.body || typeof res.clone !== 'function') { release(); return; }
     let ct = '';
     try { ct = (res.headers && res.headers.get('content-type')) || ''; } catch (_) {}
     const streaming = /event-stream|stream/i.test(ct);
     let reader;
-    try { reader = res.clone().body.getReader(); } catch (_) { return; }
+    try { reader = res.clone().body.getReader(); } catch (_) { release(); return; }
     const dec = (typeof TextDecoder === 'function') ? new TextDecoder() : null;
     const LIMIT = 300000;
-    let head = '', first = false, done = false;
+    let head = '', first = false, done = false, truncated = false;
 
-    const stop = () => { if (done) return; done = true; try { reader.cancel(); } catch (_) {} };
+    const stop = () => { if (done) { release(); return; } done = true; try { reader.cancel(); } catch (_) {} release(); };
 
     const judge = (ended) => {
         stop();
         const hasChoices = /"choices"\s*:/.test(head);
+        if (!alive()) { if (ended) candidateDone('gen-end'); return; }
         const mStatus = !hasChoices ? /status_code\s*[=:]\s*["']?(\d{3})/.exec(head) : null;
         const mErrObj = !hasChoices && /"\s*error\s*"\s*:\s*(?:\{|"|\[)/.test(head);
         const errText = !hasChoices && /bad gateway|gateway time-?out|service unavailable|high demand|overloaded|rate[ _-]?limit|too many requests|unauthor|invalid[ _-]?api[ _-]?key|invalid[ _-]?token|incorrect api key|insufficient[ _-]?quota|quota[ _-]?exceeded|content[ _-]?policy|prohibited_content|model[^"]{0,40}not[^"]{0,20}(found|exist)|internal server error|余额不足|额度|限流|未授权|上下文过长/i.test(head);
@@ -274,23 +318,30 @@ function watchGenerate(url, res, t0) {
             if (r.done) { done = true; judge(true); return; }
             if (!first && r.value && r.value.length) {
                 first = true;
-                push({ t: now(), kind: 'ttft', ms: Math.round(performance.now() - t0), url: url.split('?')[0], note: streaming ? '流式' : '非流式' });
-                push({ t: now(), kind: 'stage', note: streaming ? '上游已响应，开始流式输出' : '上游已响应，整段返回' });
-                genPhase('receiving', { t0: t0, chars: 0 });
+                if (alive()) {
+                    push({ t: now(), kind: 'ttft', ms: Math.round(performance.now() - t0), url: url.split('?')[0], note: streaming ? '流式' : '非流式' });
+                    push({ t: now(), kind: 'stage', note: streaming ? '上游已响应，开始流式输出' : '上游已响应，整段返回' });
+                    genPhase('receiving', { t0: Date.now() - (performance.now() - t0), chars: 0 });
+                }
             }
-            if (dec && head.length < LIMIT) {
-                try { head += dec.decode(r.value, { stream: true }); } catch (_) {}
-                if (first) GEN.chars = head.length;
+            if (dec && !truncated) {
+                const piece = dec.decode(r.value, { stream: true });
+                if (head.length < LIMIT) {
+                    head += piece;
+                    if (head.length >= LIMIT) truncated = true;  // 超过上限只停收集，继续把流读完以拿到真正的结束信号
+                }
+                if (first && alive()) GEN.chars = head.length;
             }
-            if (head.length >= LIMIT) { judge(false); return; }
             pump();
         }).catch(() => {
             if (done) return;
-            done = true;
+            done = true; release();
             // 输出中途断开/流被中断：按网络失败显示，避免误报完成
             const ms = Math.round(performance.now() - t0);
-            genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
-            push({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
+            if (alive()) {
+                genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
+                push({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
+            }
         });
     };
     pump();
@@ -302,13 +353,18 @@ window.fetch = async function (...args) {
     const isApi = url && url.indexOf('/api/') !== -1 && url.indexOf('/api/plugins/diag/') === -1;
     if (!isApi) return origFetch.apply(this, args);
     const t0 = performance.now();
+    const tWall = Date.now();
     const isGen = url.indexOf('/chat-completions/generate') !== -1;
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
+    let mySeq = 0;
     if (isGen) {
         genInFlight++;
+        genOpen++;
+        mySeq = ++genSeq;
         cancelDone();
-        genPhase('wait', { t0: t0, chars: 0, doneMs: 0, sm: '', note: '' });
+        // 注意：阶段计时统一用墙钟 Date.now()，t0 是 performance.now() 只用于算耗时 ms，不能塞给 GEN.t0
+        genPhase('wait', { t0: tWall, chars: 0, doneMs: 0, sm: '', note: '' });
         try { push({ t: now(), kind: 'stage', note: '已请求上游，等待响应' }); } catch (_) {}
     }
     try {
@@ -316,19 +372,25 @@ window.fetch = async function (...args) {
         if (isPrep) prepActive = Math.max(0, prepActive - 1);
         if (isGen) genInFlight = Math.max(0, genInFlight - 1);
         if (isGen && res.status !== 200) {
-            genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
+            genOpen = Math.max(0, genOpen - 1);
+            if (mySeq === genSeq) genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
         }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
-        // 生成类请求：旁路观察（首字 / 报错 / 字数）
-        try { watchGenerate(url, res, t0); } catch (_) {}
+        // 生成类请求：旁路观察（首字 / 报错 / 字数）；genOpen 在 watchGenerate 结束/提前返回时释放
+        if (isGen && res.status === 200) {
+            try { watchGenerate(url, res, t0, mySeq); } catch (_) { genOpen = Math.max(0, genOpen - 1); }
+        }
         // 注意：流式生成时 fetch 在"开始出字"就返回了，不能当作回复完成
         return res;
     } catch (err) {
         if (isPrep) prepActive = Math.max(0, prepActive - 1);
         if (isGen) {
             genInFlight = Math.max(0, genInFlight - 1);
-            genStoppedAt = Date.now(); cancelDone();
-            genPhase('fail', { sm: '网络', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
+            genOpen = Math.max(0, genOpen - 1);
+            if (mySeq === genSeq) {
+                genStoppedAt = Date.now(); cancelDone();
+                genPhase('fail', { sm: '网络', note: '请求中断或失败', doneMs: Math.round(performance.now() - t0) });
+            }
         }
         push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: 'NETWORK_ERR', method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
         throw err;
@@ -340,7 +402,7 @@ function notifyDone(src) {
     const t = Date.now();
     if (t - lastDoneAt < 5000) return;
     lastDoneAt = t;
-    try { if (GEN.phase !== 'fail') genPhase('done', { doneMs: t - (GEN.t0 || t) }); } catch (_) {}
+    try { if (GEN.phase !== 'fail') genPhase('done', { doneMs: Math.max(0, t - (GEN.t0 && GEN.t0 <= t ? GEN.t0 : t)) }); } catch (_) {}
     pipDoneUntil = t + 20000;
     try { startPipLoops(); } catch (_) {}
     try { push({ t: now(), kind: 'event', event: 'GENERATION_ENDED', note: 'AI任务后台已完成'}); } catch (_) {}
@@ -365,12 +427,16 @@ function hookEvents() {
                     if (GEN.phase !== 'wait' && GEN.phase !== 'receiving') genPhase('sent', { t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STOPPED') {
                     genStoppedAt = Date.now();
+                    genForceFinish(true);   // 已停止：别继续挂着"等上游/输出中"，也不算完成
                 }
             });
         });
         // 回复完成：不再"一收到结束就宣布完成"——先等几秒看有没有新一轮（百宝库会分段续写）
         if (ev.GENERATION_ENDED) {
-            es.on(ev.GENERATION_ENDED, () => candidateDone('ended'));
+            es.on(ev.GENERATION_ENDED, () => {
+                genForceFinish();   // 已结束但阶段还挂在"等上游/输出中"（被百宝库接管/请求挂死）→ 收尾
+                candidateDone('ended');
+            });
         }
         if (ev.MESSAGE_RECEIVED) {
             es.on(ev.MESSAGE_RECEIVED, () => {
@@ -378,7 +444,7 @@ function hookEvents() {
                     const ctx2 = getContext();
                     const list = ctx2.chat || [];
                     const last = list[list.length - 1];
-                    if (last && last.is_user !== true) candidateDone('message');
+                    if (last && last.is_user !== true) { genForceFinish(); candidateDone('message'); }
                 } catch (_) {}
             });
         }
@@ -526,8 +592,8 @@ function buildConsoleWindow() {
         const dragDotEl = win.querySelector('.dc-drag-dot');
         const paintStage = () => {
             try {
-                // 完成/失败状态显示 5 分钟后自动回落到空闲，免得一直挂着旧结果
-                if ((GEN.phase === 'done' || GEN.phase === 'fail') && Date.now() - GEN.at > 300000) genPhase('idle', {});
+                // 阶段看门狗：清理卡死/超时的旧状态
+                genStageTick();
                 const st = genStageText();
                 if (stageEl && stageEl.textContent !== st.txt) stageEl.textContent = st.txt;
                 if (dragDotEl) { dragDotEl.style.background = st.col; dragDotEl.style.boxShadow = '0 0 5px ' + st.col; }
@@ -845,8 +911,8 @@ function drawPipCanvas() {
     pipCtx.fillStyle = '#0a0e14';
     pipCtx.fillRect(0, 0, w, h);
 
-    // 完成/失败超过 5 分钟回空闲
-    if ((GEN.phase === 'done' || GEN.phase === 'fail') && Date.now() - GEN.at > 300000) genPhase('idle', {});
+    // 看门狗：清理卡死状态（含完成/失败 5 分钟回空闲）
+    genStageTick();
     const st = genStageText();
     const col = st.col;
 
@@ -1245,7 +1311,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.18</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.19</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -1429,8 +1495,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.18 已启动（设置面板 UI 统一规范：等高控件/对齐栅格/主次按钮/状态圆点，适配 PC 与手机）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.18 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.19 已启动（修复阶段状态：统一墙钟计时防十几亿秒、等上游/准备中卡死看门狗、结束事件强制收尾、300KB 截断后继续读完流）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.19 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
@@ -1456,8 +1522,8 @@ function boot() {
             const vis = !!(el && el.offsetParent !== null);
             if (vis) lastStopVisible = true;
             else if (lastStopVisible) { lastStopVisible = false; candidateDone('ui-stop'); }
-            // 兜底：一直卡在"已发送"超过 8 分钟且没有任何在飞请求，回空闲，别一直挂着
-            if (GEN.phase === 'sent' && genInFlight === 0 && prepActive === 0 && Date.now() - GEN.at > 480000) genPhase('idle', {});
+            // 兜底/看门狗：校正卡住的阶段状态（准备中无请求、等上游但流已不在等）
+            genStageTick();
         } catch (_) {}
     }, 700);
 }
