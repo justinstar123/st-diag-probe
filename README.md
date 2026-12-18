@@ -26,6 +26,7 @@ https://github.com/justinstar123/st-diag-probe
 
 - 记录自动落盘到 `C:\SillyTavern\diag_log.jsonl`（10MB 自动轮换）
 - 浏览器直接访问 `http://服务器IP:8000/api/plugins/diag/log?limit=100` 查看最近记录
+- 卡顿体检：`http://服务器IP:8000/api/plugins/diag/diag?key=diag6666` — 返回 C 盘剩余空间、写 1MB+落盘(fsync)实测毫秒、settings.json/worlds 体积、Windows 磁盘繁忙度/读写速度/队列、最吃 IO 和 CPU 的前 8 个进程。用来判断"卡"是不是服务器硬盘慢/磁盘满/某个进程在狂读写。
 
 ## 数据说明
 

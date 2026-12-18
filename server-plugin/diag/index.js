@@ -14,7 +14,7 @@ const os = require('os');
 const https = require('https');
 const crypto = require('crypto');
 const express = require('express');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 // ---- 自更新引擎：启动时与每6小时，从 GitHub 拉最新版对照，有变化自动覆盖自己 ----
 const SELF_URLS = [
@@ -61,7 +61,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.8';
+const SERVER_VERSION = '1.7.9';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -379,6 +379,76 @@ async function init(router) {
     };
     router.get('/restart', doRestart);
     router.post('/restart', doRestart);
+
+    // 深度体检（/diag）：系统/磁盘实测，回答"卡是不是服务器硬盘/资源的问题"
+    // 包含：C盘剩余空间、写1MB+落盘的实测耗时、settings.json/worlds 体积、Windows磁盘繁忙度、最吃IO/CPU的进程
+    const doDiag = (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const out = { server_version: SERVER_VERSION, at: new Date().toLocaleString('zh-CN', { hour12: false }) };
+        try {
+            const m = process.memoryUsage();
+            out.node = { version: process.version, uptime_h: +(process.uptime() / 3600).toFixed(2), rss_MB: Math.round(m.rss / 1048576), heap_MB: Math.round(m.heapUsed / 1048576) };
+        } catch (_) {}
+        try {
+            out.os = { platform: os.platform(), release: os.release(), cpus: os.cpus().length, totalMem_GB: +(os.totalmem() / 1073741824).toFixed(1), freeMem_GB: +(os.freemem() / 1073741824).toFixed(2), os_uptime_h: Math.round(os.uptime() / 360) / 10 };
+        } catch (_) {}
+        try {
+            const st = fs.statfsSync('C:/');
+            out.disk_C = { total_GB: +(st.blocks * st.bsize / 1073741824).toFixed(1), free_GB: +(st.bavail * st.bsize / 1073741824).toFixed(1) };
+        } catch (e) { out.disk_C = { error: String((e && e.message) || e) }; }
+        // 实测写盘：1MB 写入 + 落盘(fsync) + 读回，各自毫秒（正常 SSD 应在几~几十毫秒）
+        try {
+            const p = path.join(__dirname, '_diag_io_test.tmp');
+            const buf = Buffer.alloc(1048576, 120);
+            const t0 = Date.now();
+            const fd = fs.openSync(p, 'w');
+            fs.writeSync(fd, buf, 0, buf.length);
+            const tWrite = Date.now() - t0;
+            const t1 = Date.now();
+            fs.fsyncSync(fd);
+            const tSync = Date.now() - t1;
+            fs.closeSync(fd);
+            const t2 = Date.now();
+            const back = fs.readFileSync(p);
+            const tRead = Date.now() - t2;
+            try { fs.unlinkSync(p); } catch (_) {}
+            out.io_test = { write_1MB_ms: tWrite, fsync_ms: tSync, read_1MB_ms: tRead, read_bytes: back.length };
+        } catch (e) { out.io_test = { error: String((e && e.message) || e) }; }
+        // 关键文件：settings.json 大小/读耗时，worlds 目录体积
+        try {
+            const base = path.join(__dirname, '..', '..', 'data', 'default-user');
+            const stPath = path.join(base, 'settings.json');
+            const t0 = Date.now();
+            const sz = fs.statSync(stPath).size;
+            fs.readFileSync(stPath);
+            out.settings_json = { size_MB: +(sz / 1048576).toFixed(2), read_ms: Date.now() - t0 };
+            const wdir = path.join(base, 'worlds');
+            const ws = fs.readdirSync(wdir);
+            let wbytes = 0;
+            for (const f of ws) { try { const s = fs.statSync(path.join(wdir, f)); if (s.isFile()) wbytes += s.size; } catch (_) {} }
+            out.worlds = { files: ws.length, total_MB: +(wbytes / 1048576).toFixed(1) };
+        } catch (e) { out.files = { error: String((e && e.message) || e) }; }
+        // Windows 磁盘性能 + 最吃 IO 的进程（PowerShell；失败不影响其他项）
+        const ps = [
+            '$ErrorActionPreference="SilentlyContinue";',
+            'try{$d=Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object {$_.Name -eq "_Total"};',
+            'if($d){[pscustomobject]@{disk_percent_busy=$d.PercentDiskTime;disk_write_MBps=[math]::Round($d.DiskWriteBytesPersec/1MB,1);disk_read_MBps=[math]::Round($d.DiskReadBytesPersec/1MB,1);disk_queue=$d.CurrentDiskQueueLength;disk_sec_per_transfer=[math]::Round($d.AvgDisksecPerTransfer,4)}} | ConvertTo-Json -Compress}catch{};',
+            'Write-Output "---";',
+            'try{Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object {$_.Name -ne "_Total" -and $_.Name -ne "Idle"} | Sort-Object IODataBytesPersec -Descending | Select-Object -First 8 Name,PercentProcessorTime,@{n="IO_MB";e={[math]::Round($_.IODataBytesPersec/1MB,1)}},@{n="WS_MB";e={[math]::Round($_.WorkingSetPrivate/1MB,0)}} | ConvertTo-Json -Compress}catch{}'
+        ].join(' ');
+        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 15000, windowsHide: true, maxBuffer: 512 * 1024 }, (err, stdout) => {
+            if (stdout) {
+                const seg = String(stdout).split(/---/);
+                try { out.disk_perf = JSON.parse(String(seg[0]).trim()); } catch (_) { out.disk_perf_raw = String(seg[0] || '').trim().slice(0, 300); }
+                try { out.top_procs = JSON.parse(String(seg[1] || '').trim()); } catch (_) { out.proc_raw = String(seg[1] || '').trim().slice(0, 500); }
+            }
+            if (err) out.ps_error = String(err.message || err).slice(0, 200);
+            try { appendLine({ t: hhmmss(), kind: 'diag', note: JSON.stringify(out).slice(0, 1200) }); } catch (_) {}
+            res.json(out);
+        });
+    };
+    router.get('/diag', doDiag);
+    router.post('/diag', doDiag);
 
     router.get('/status', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
