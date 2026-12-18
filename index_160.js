@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.36
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.37
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -93,6 +93,8 @@ function loadExtNames() {
     } catch (_) {}
 }
 const IMG_PLUGIN_FOLDERS = { 'ST-BaiBai-Image': 1, 'ST-BaiBai-Image-R3': 1 };
+// 参与主回复流程的插件（柏宝书会把一次回复拆成多轮请求，属于对话主流程，照常算回复/推 Bark）
+const MAIN_FLOW_PLUGIN_FOLDERS = { 'ST-BaiBai-Book': 1 };
 function detectGenCaller(stack) {
     try {
         const lines = String(stack || '').split('\n');
@@ -195,6 +197,8 @@ let genInFlight = 0;  // 等待响应头的生成请求数
 let genOpen = 0;      // 仍存活的生成流数（含等待响应头 + 正在读响应体），归零=这一轮生成进程已不在
 let genSeq = 0;       // 生成轮次序号：只允许"当前这一轮"的响应改写阶段，旧轮残留流不得覆盖新一轮
 let lastUserSentAt = 0; // 最近一次"用户真正发送消息"（MESSAGE_SENT）的时刻：区分真实发送与打开聊天时的空 GENERATION_STARTED
+let lastGenStartedEventAt = 0; // 最近一次 ST 本体发出的 GENERATION_STARTED（对话主流程信号）
+let lastGenStartedType = '';   // GENERATION_STARTED 的 type（normal/swipe/regenerate/quiet...），quiet 不算对话主流程
 let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
 let doneTimer = null; // 完成确认的静默计时器
 const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
@@ -260,7 +264,7 @@ function auxStart(kind, plugin) {
     const p = plugin || '插件';
     const job = { id: ++AUX.seq, kind: kind, plugin: p, startAt: Date.now(), done: false };
     AUX.jobs.push(job);
-    const act = kind === 'draw' ? '正在绘图' : '正在生成 tag';
+    const act = kind === 'draw' ? '正在绘图' : (kind === 'bg' ? '正在后台AI处理' : '正在生成 tag');
     const label = act + '（' + p + '）';
     auxPushTl(label);
     try { push({ t: now(), kind: 'stage', note: label }); } catch (_) {}
@@ -271,7 +275,7 @@ function auxFinish(job, ok) {
     job.done = true;
     AUX.jobs = AUX.jobs.filter(j => j !== job);
     const ms = Math.max(0, Date.now() - job.startAt);
-    const base = job.kind === 'draw' ? (ok ? '绘图完成' : '绘图失败') : (ok ? '已生成 tag' : '生成 tag 失败');
+    const base = job.kind === 'draw' ? (ok ? '绘图完成' : '绘图失败') : (job.kind === 'bg' ? (ok ? '后台AI处理完成' : '后台AI处理失败') : (ok ? '已生成 tag' : '生成 tag 失败'));
     const label = base + '（' + job.plugin + '）';
     AUX.lastKind = job.kind; AUX.lastPlugin = job.plugin; AUX.lastOk = !!ok;
     AUX.doneAt = Date.now(); AUX.doneUntil = AUX.doneAt + AUX_DONE_SHOW_MS;
@@ -283,11 +287,11 @@ function auxStatusText() {
     const mainBusy = (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated');
     if (!mainBusy && AUX.jobs.length) {
         const j = AUX.jobs[AUX.jobs.length - 1];
-        const act = j.kind === 'draw' ? '正在绘图' : '正在生成 tag';
+        const act = j.kind === 'draw' ? '正在绘图' : (j.kind === 'bg' ? '正在后台AI处理' : '正在生成 tag');
         return { txt: act + '（' + j.plugin + '） ' + ((Date.now() - j.startAt) / 1000).toFixed(1) + 's', col: '#e3b341' };
     }
     if (!mainBusy && (GEN.phase === 'done' || GEN.phase === 'idle') && AUX.doneAt && Date.now() - AUX.doneAt < AUX_DONE_SHOW_MS) {
-        const base = AUX.lastKind === 'draw' ? (AUX.lastOk ? '绘图完成' : '绘图失败') : (AUX.lastOk ? '已生成 tag' : '生成 tag 失败');
+        const base = AUX.lastKind === 'draw' ? (AUX.lastOk ? '绘图完成' : '绘图失败') : (AUX.lastKind === 'bg' ? (AUX.lastOk ? '后台AI处理完成' : '后台AI处理失败') : (AUX.lastOk ? '已生成 tag' : '生成 tag 失败'));
         return { txt: base + '（' + AUX.lastPlugin + '）', col: AUX.lastOk ? '#58a6ff' : '#f85149' };
     }
     return null;
@@ -728,14 +732,22 @@ window.fetch = async function (...args) {
         try { const ci = detectGenCaller(new Error().stack); genCaller = ci.name || ''; genFolder = ci.folder || ''; genIsImg = !!ci.isImg; } catch (_) {}
     }
     const isImgCaller = genIsImg || genFolder === 'ST-BaiBai-Image' || genFolder === 'ST-BaiBai-Image-R3' || /^柏宝绘/.test(genCaller);
+    // 对话主回复流程的判定：酒馆本体（无第三方帧）或白名单插件（百宝书多轮续写）
+    const isMainFlowCaller = !genFolder || !!MAIN_FLOW_PLUGIN_FOLDERS[genFolder];
+    const inReplyCycle = REPLY.active && (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated');
+    // 酒馆 generateQuietPrompt 等 quiet 生成（标题/摘要/记忆等后台任务）：不算对话回复
+    const isQuietGen = isGen && lastGenStartedType === 'quiet' && (Date.now() - lastGenStartedEventAt < 20000);
+    // 其它第三方插件自己发起的后台 AI 请求（如穿搭管理器给图片自动写描述）：不算对话回复、不推 Bark
+    const isBgCallerGen = isGen && !isImgCaller && !inReplyCycle && (!isMainFlowCaller || isQuietGen);
     // 柏宝绘发起的 generate 是自动生成 tag/提示词等附属任务：不进主回复、不推 Bark，只在悬浮窗/画中画显示
     const isAuxGen = isGen && isImgCaller;
-    const isMainGen = isGen && !isAuxGen;
+    const isMainGen = isGen && !isAuxGen && !isBgCallerGen;
     const isDraw = isDrawUrl;
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
     let auxJob = null, drawJob = null;
     if (isAuxGen) auxJob = auxStart('tag', genCaller || '柏宝绘');
+    if (isBgCallerGen) auxJob = auxStart('bg', (genFolder && genCaller) ? genCaller : (isQuietGen ? '后台任务' : (genCaller || '插件')));
     if (isDraw) drawJob = auxStart('draw', genCaller || '绘图');
     let mySeq = 0, myRound = null;
     if (isMainGen) {
@@ -861,7 +873,7 @@ function hookEvents() {
         const ev = ctx.event_types || {};
         ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'GENERATION_STARTED', 'GENERATION_ENDED',
          'GENERATION_STOPPED', 'CHAT_CHANGED', 'SETTINGS_UPDATED'].forEach(name => {
-            if (ev[name]) es.on(ev[name], () => {
+            if (ev[name]) es.on(ev[name], (...a) => {
                 push({ t: now(), kind: 'event', event: name });
                 if (name === 'MESSAGE_SENT') {
                     lastUserSentAt = Date.now();
@@ -871,6 +883,9 @@ function hookEvents() {
                     try { AUX.doneUntil = 0; AUX.doneAt = 0; } catch (_) {}
                     genPhase('sent', { roundNo: 0, caller: '', t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STARTED') {
+                    // 记录类型：normal/swipe/regenerate/continue/impersonate 属对话主流程；quiet 是摘要/记忆等后台任务
+                    lastGenStartedEventAt = Date.now();
+                    lastGenStartedType = (a && typeof a[0] === 'string') ? a[0] : '';
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
                     cancelDone();
                     // 打开/切换聊天时 ST 或百宝库也可能抛 GENERATION_STARTED（并没有真正发请求）：
@@ -1892,7 +1907,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.36</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.37</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2136,8 +2151,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.36 已启动（设置面板缩短控件：窗口大小/刷新间隔/日志行数/悬浮窗字号 手机端 140px、PC端 170px，右对齐；Bark 地址保持整行）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.36 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.37 已启动（修复：插件后台AI请求不再当对话回复/不推 Bark：如穿搭管理器给图片自动写描述、quiet 后台生成）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.37 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
