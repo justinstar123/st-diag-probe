@@ -61,7 +61,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.9';
+const SERVER_VERSION = '1.7.10';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -353,28 +353,26 @@ async function init(router) {
         );
     });
 
-    // 一键重启酒馆后台：触发 Windows 计划任务「SillyTavern每日重启」，不用远程桌面
+    // 一键重启酒馆后台：触发 Windows 计划任务 ST_Daily_Restart（英文任务名；旧中文名已废弃，之前点了没反应就是它）
+    // 任务不可用时兜底：直接运行 C:\SillyTavern\auto_restart.bat（按端口杀旧进程→3秒→拉起新进程）
     const doRestart = (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
-        const taskName = 'SillyTavern每日重启';
-        res.json({ ok: true, task: taskName, msg: '已触发重启，稍等片刻后刷新页面' });
-        // 先把响应发出去，再延迟 800ms 触发，避免重启瞬间把这次 HTTP 响应掐断
+        res.json({ ok: true, task: 'ST_Daily_Restart', msg: '已触发重启，稍等片刻后刷新页面' });
         setTimeout(() => {
-            try {
-                const exe = (process.env.SystemRoot || 'C://Windows') + '\\System32\\schtasks.exe';
-                const p = spawn(exe, ['/Run', '/TN', taskName], { windowsHide: true, stdio: 'ignore', detached: true });
-                p.on('error', () => {
-                    try {
-                        const p2 = spawn('schtasks', ['/Run', '/TN', taskName], { windowsHide: true, stdio: 'ignore', detached: true });
-                        p2.on('error', (e) => console.log('[diag] 重启任务触发失败: ' + (e && e.message)));
-                        p2.unref();
-                    } catch (_) {}
-                });
-                p.unref();
-                console.log('[diag] 已触发重启任务: ' + taskName);
-            } catch (e) {
-                console.log('[diag] 重启任务触发异常: ' + (e && e.message));
-            }
+            execFile('schtasks', ['/Run', '/TN', 'ST_Daily_Restart'], { timeout: 10000, windowsHide: true }, (err, so, se) => {
+                if (!err) { console.log('[diag] 已触发重启任务: ST_Daily_Restart'); return; }
+                console.log('[diag] 计划任务触发失败: ' + String((se || (err && err.message) || '')).slice(0, 200));
+                try {
+                    const bat = path.join(__dirname, '..', '..', 'auto_restart.bat');
+                    if (fs.existsSync(bat)) {
+                        console.log('[diag] 改为直接运行 ' + bat);
+                        const p = spawn('cmd.exe', ['/c', bat], { windowsHide: true, detached: true, stdio: 'ignore' });
+                        p.unref();
+                    } else {
+                        console.log('[diag] 未找到 ' + bat);
+                    }
+                } catch (e) { console.log('[diag] 兜底重启异常: ' + (e && e.message)); }
+            });
         }, 800);
     };
     router.get('/restart', doRestart);
