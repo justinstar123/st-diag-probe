@@ -99,7 +99,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.11';
+const SERVER_VERSION = '1.7.12';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -427,6 +427,48 @@ async function init(router) {
     };
     router.get('/install-plugin', doInstallPlugin);
     router.post('/install-plugin', doInstallPlugin);
+
+    // 远程安装/更新单个后端插件文件：下载 https 文件 → C:/SillyTavern/plugins/<name>（重启后生效）
+    // 用法：/install-file?key=diag6666&name=st-read-delta.mjs&url=<https地址,可用逗号写多个候选>
+    const doInstallFile = async (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const name = String(req.query.name || '').replace(/[^A-Za-z0-9_.-]/g, '');
+        const urls = String(req.query.url || req.query.zip || '').split(',').map(s => s.trim()).filter(u => /^https:\/\//.test(u));
+        if (!name || name.indexOf('..') !== -1 || name.charAt(0) === '.' || !urls.length) return res.status(400).json({ ok: false, msg: '参数不对：需要 name 与 url=https://...' });
+        const pluginsDir = path.resolve(__dirname, '..', '..', 'plugins');
+        const target = path.join(pluginsDir, name);
+        const stamp = Date.now();
+        const tmpBase = path.join(os.tmpdir(), 'diag-file-' + stamp);
+        try {
+            fs.mkdirSync(tmpBase, { recursive: true });
+            const tmpFile = path.join(tmpBase, name);
+            let ok = false, lastErr = '', bytes = 0;
+            for (const u of urls) {
+                try {
+                    try { fs.unlinkSync(tmpFile); } catch (_) {}
+                    await httpDownload(u, tmpFile, 0);
+                    bytes = fs.statSync(tmpFile).size;
+                    if (bytes > 100) { ok = true; break; }
+                    lastErr = '文件过小(' + bytes + '字节)';
+                } catch (e) { lastErr = String((e && e.message) || e); }
+            }
+            if (!ok) return res.json({ ok: false, msg: '下载失败：' + lastErr });
+            let backup = '';
+            if (fs.existsSync(target)) {
+                backup = target + '.bak-' + stamp;
+                try { fs.renameSync(target, backup); } catch (_) { backup = ''; }
+            }
+            fs.copyFileSync(tmpFile, target);
+            console.log('[diag] 后端文件已安装: ' + target + ' (' + bytes + ' 字节)' + (backup ? '（旧版备份 ' + backup + '）' : ''));
+            return res.json({ ok: true, name: name, target: target, bytes: bytes, backup: backup, needRestart: true, msg: '已装到 ' + target + '，重启酒馆后生效' });
+        } catch (e) {
+            return res.json({ ok: false, msg: String((e && e.message) || e) });
+        } finally {
+            try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (_) {}
+        }
+    };
+    router.get('/install-file', doInstallFile);
+    router.post('/install-file', doInstallFile);
 
     router.get('/log', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
