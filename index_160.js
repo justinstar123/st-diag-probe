@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.37
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.38
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -62,6 +62,7 @@ const EXT_NAMES_BUILTIN = {
     'ST-BaiBai-Book': '柏宝书',
     'ST-BaiBai-Image': '柏宝绘',
     'ST-BaiBai-Image-R3': '柏宝绘·二创冬雪版',
+    'ST-BaiBai-Image-R3-SanChuang': '柏宝绘·三创·划线队列',
     'ST-BaiBai-Tools': '柏宝箱',
     'JS-Slash-Runner': '酒馆助手',
     'Burnt-chicken-wings': '焦香鸡翅'
@@ -92,7 +93,8 @@ function loadExtNames() {
         return p;
     } catch (_) {}
 }
-const IMG_PLUGIN_FOLDERS = { 'ST-BaiBai-Image': 1, 'ST-BaiBai-Image-R3': 1 };
+// 柏宝绘系（含二创冬雪版、三创划线队列版）发起的 generate 都是 tag/提示词等附属任务，不算主回复、不推 Bark
+const IMG_PLUGIN_FOLDERS = { 'ST-BaiBai-Image': 1, 'ST-BaiBai-Image-R3': 1, 'ST-BaiBai-Image-R3-SanChuang': 1 };
 // 参与主回复流程的插件（柏宝书会把一次回复拆成多轮请求，属于对话主流程，照常算回复/推 Bark）
 const MAIN_FLOW_PLUGIN_FOLDERS = { 'ST-BaiBai-Book': 1 };
 function detectGenCaller(stack) {
@@ -731,16 +733,19 @@ window.fetch = async function (...args) {
     if (isGen || isDrawUrl) {
         try { const ci = detectGenCaller(new Error().stack); genCaller = ci.name || ''; genFolder = ci.folder || ''; genIsImg = !!ci.isImg; } catch (_) {}
     }
-    const isImgCaller = genIsImg || genFolder === 'ST-BaiBai-Image' || genFolder === 'ST-BaiBai-Image-R3' || /^柏宝绘/.test(genCaller);
+    const isImgCaller = genIsImg || genFolder === 'ST-BaiBai-Image' || genFolder === 'ST-BaiBai-Image-R3'
+        || genFolder === 'ST-BaiBai-Image-R3-SanChuang' || /^柏宝绘/.test(genCaller);
     // 对话主回复流程的判定：酒馆本体（无第三方帧）或白名单插件（百宝书多轮续写）
     const isMainFlowCaller = !genFolder || !!MAIN_FLOW_PLUGIN_FOLDERS[genFolder];
-    const inReplyCycle = REPLY.active && (GEN.phase === 'sent' || GEN.phase === 'wait' || GEN.phase === 'receiving' || GEN.phase === 'generated');
     // 酒馆 generateQuietPrompt 等 quiet 生成（标题/摘要/记忆等后台任务）：不算对话回复
     const isQuietGen = isGen && lastGenStartedType === 'quiet' && (Date.now() - lastGenStartedEventAt < 20000);
-    // 其它第三方插件自己发起的后台 AI 请求（如穿搭管理器给图片自动写描述）：不算对话回复、不推 Bark
-    const isBgCallerGen = isGen && !isImgCaller && !inReplyCycle && (!isMainFlowCaller || isQuietGen);
-    // 柏宝绘发起的 generate 是自动生成 tag/提示词等附属任务：不进主回复、不推 Bark，只在悬浮窗/画中画显示
+    // 柏宝绘系发起的 generate 是自动生成 tag/提示词等附属任务：不进主回复、不推 Bark，只在悬浮窗/画中画显示
     const isAuxGen = isGen && isImgCaller;
+    // 其它第三方插件自己发起的后台 AI 请求（如穿搭管理器给图片自动写描述、划线队列 tag 等）：
+    // 一律不算对话回复、不推 Bark。即使主回复正在进行中，也不把插件自己的调用当新一轮回复
+    // （以前只在"非回复进行中"才归后台，结果划线/绘图期间一调用就被误判成主回复→完成时误推 Bark）。
+    const isPluginGen = !!genFolder && !isMainFlowCaller;
+    const isBgCallerGen = isGen && !isAuxGen && (isPluginGen || isQuietGen);
     const isMainGen = isGen && !isAuxGen && !isBgCallerGen;
     const isDraw = isDrawUrl;
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
@@ -1907,7 +1912,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.37</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.38</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2151,8 +2156,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.37 已启动（修复：插件后台AI请求不再当对话回复/不推 Bark：如穿搭管理器给图片自动写描述、quiet 后台生成）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.37 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.38 已启动（修复：第三方插件后台AI请求一律不算主回复/不推 Bark；新增识别柏宝绘三创·划线队列 ST-BaiBai-Image-R3-SanChuang）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.38 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
