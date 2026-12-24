@@ -35,6 +35,44 @@ function httpGetText(url, timeoutMs) {
         } catch (_) { resolve(null); }
     });
 }
+// 下载 https 文件到本地（跟随重定向，最多 5 跳；用于远程安装后端插件）
+function httpDownload(url, destFile, depth) {
+    return new Promise((resolve, reject) => {
+        if ((depth || 0) > 5) return reject(new Error('重定向过多'));
+        let u;
+        try { u = new URL(url); } catch (_) { return reject(new Error('URL 不合法')); }
+        if (u.protocol !== 'https:') return reject(new Error('只支持 https'));
+        let req;
+        try {
+            req = https.get(url, { timeout: 60000, headers: { 'User-Agent': 'diag-plugin-installer' } }, r => {
+                if ([301, 302, 303, 307, 308].indexOf(r.statusCode) !== -1 && r.headers.location) {
+                    r.resume();
+                    let next;
+                    try { next = new URL(r.headers.location, url).toString(); } catch (_) { return reject(new Error('重定向地址不合法')); }
+                    return httpDownload(next, destFile, (depth || 0) + 1).then(resolve, reject);
+                }
+                if (r.statusCode !== 200) { r.resume(); return reject(new Error('HTTP ' + r.statusCode)); }
+                const ws = fs.createWriteStream(destFile);
+                r.on('error', reject);
+                ws.on('error', reject);
+                ws.on('finish', () => resolve());
+                r.pipe(ws);
+            });
+        } catch (e) { return reject(e); }
+        req.on('error', reject);
+        req.on('timeout', () => { req.destroy(new Error('下载超时')); });
+    });
+}
+// 递归拷贝目录（不依赖 fs.cpSync，兼容旧 Node）
+function copyDirRecursive(src, dst) {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const name of fs.readdirSync(src)) {
+        const s = path.join(src, name), d = path.join(dst, name);
+        const st = fs.lstatSync(s);
+        if (st.isDirectory()) copyDirRecursive(s, d);
+        else if (st.isFile()) fs.copyFileSync(s, d);
+    }
+}
 async function selfUpdate() {
     try {
         const selfPath = __filename;
@@ -61,7 +99,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.10';
+const SERVER_VERSION = '1.7.11';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -334,6 +372,61 @@ async function init(router) {
     };
     router.get('/update', doUpdate);
     router.post('/update', doUpdate);
+
+    // 远程安装/更新一个酒馆后端插件：从 GitHub 下 zip → PowerShell 解压 → 拷到 C:/SillyTavern/plugins/<dir>（重启后生效）
+    // 用法：/install-plugin?key=diag6666&dir=st-iphonie-companion&zip=<https地址,可用逗号写多个候选>
+    const doInstallPlugin = async (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const dir = String(req.query.dir || '').replace(/[^A-Za-z0-9_.-]/g, '');
+        const urls = String(req.query.zip || '').split(',').map(s => s.trim()).filter(u => /^https:\/\//.test(u));
+        if (!dir || dir === '.' || dir === '..' || !urls.length) return res.status(400).json({ ok: false, msg: '参数不对：需要 dir 与 zip=https://...' });
+        const pluginsDir = path.resolve(__dirname, '..', '..', 'plugins');
+        const target = path.join(pluginsDir, dir);
+        const stamp = Date.now();
+        const tmpBase = path.join(os.tmpdir(), 'diag-install-' + stamp);
+        try {
+            fs.mkdirSync(tmpBase, { recursive: true });
+            const zipPath = path.join(tmpBase, 'pkg.zip');
+            let downloaded = false, lastErr = '';
+            for (const u of urls) {
+                try {
+                    try { fs.unlinkSync(zipPath); } catch (_) {}
+                    await httpDownload(u, zipPath, 0);
+                    const st = fs.statSync(zipPath);
+                    if (st.size > 1000) { downloaded = true; break; }
+                    lastErr = '文件过小(' + st.size + '字节)';
+                } catch (e) { lastErr = String((e && e.message) || e); }
+            }
+            if (!downloaded) return res.json({ ok: false, msg: '下载失败：' + lastErr });
+            const unzDir = path.join(tmpBase, 'unz');
+            const ps = "Expand-Archive -LiteralPath '" + zipPath.replace(/'/g, "''") + "' -DestinationPath '" + unzDir.replace(/'/g, "''") + "' -Force";
+            await new Promise((resolve, reject) => {
+                execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 90000, windowsHide: true }, (err, so, se) => {
+                    if (err) reject(new Error('解压失败: ' + String(se || err.message || '').slice(0, 300))); else resolve();
+                });
+            });
+            const tops = fs.readdirSync(unzDir).filter(n => { try { return fs.statSync(path.join(unzDir, n)).isDirectory(); } catch (_) { return false; } });
+            if (!tops.length) return res.json({ ok: false, msg: 'zip 里没有目录' });
+            const srcDir = path.join(unzDir, tops[0]);
+            let backup = '';
+            if (fs.existsSync(target)) {
+                backup = target + '.bak-' + stamp;
+                try { fs.renameSync(target, backup); } catch (_) { try { fs.rmSync(target, { recursive: true, force: true }); backup = ''; } catch (_) {} }
+            }
+            copyDirRecursive(srcDir, target);
+            let version = '';
+            try { version = JSON.parse(fs.readFileSync(path.join(target, 'manifest.json'), 'utf8')).version || ''; } catch (_) {}
+            const hasIndex = fs.existsSync(path.join(target, 'index.js'));
+            console.log('[diag] 插件已安装: ' + target + ' v' + version + (backup ? '（旧版备份 ' + backup + '）' : ''));
+            return res.json({ ok: true, dir: dir, target: target, version: version, index: hasIndex, backup: backup, needRestart: true, msg: '已装到 ' + target + (version ? '（v' + version + '）' : '') + '，重启酒馆后生效' });
+        } catch (e) {
+            return res.json({ ok: false, msg: String((e && e.message) || e) });
+        } finally {
+            try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (_) {}
+        }
+    };
+    router.get('/install-plugin', doInstallPlugin);
+    router.post('/install-plugin', doInstallPlugin);
 
     router.get('/log', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
