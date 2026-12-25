@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.38
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.39
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -201,6 +201,8 @@ let genSeq = 0;       // 生成轮次序号：只允许"当前这一轮"的响�
 let lastUserSentAt = 0; // 最近一次"用户真正发送消息"（MESSAGE_SENT）的时刻：区分真实发送与打开聊天时的空 GENERATION_STARTED
 let lastGenStartedEventAt = 0; // 最近一次 ST 本体发出的 GENERATION_STARTED（对话主流程信号）
 let lastGenStartedType = '';   // GENERATION_STARTED 的 type（normal/swipe/regenerate/quiet...），quiet 不算对话主流程
+let dialogFlowSignalAt = 0;    // 最近一次真实对话主流程信号（MESSAGE_SENT / 非 quiet 的 GENERATION_STARTED）；GENERATION_ENDED/STOPPED/切聊天时清空
+let lastChatChangedAt = 0;     // 最近一次切换聊天（用来过滤切换时尾随的 GENERATION_STARTED）
 let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
 let doneTimer = null; // 完成确认的静默计时器
 const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
@@ -745,14 +747,22 @@ window.fetch = async function (...args) {
     // 一律不算对话回复、不推 Bark。即使主回复正在进行中，也不把插件自己的调用当新一轮回复
     // （以前只在"非回复进行中"才归后台，结果划线/绘图期间一调用就被误判成主回复→完成时误推 Bark）。
     const isPluginGen = !!genFolder && !isMainFlowCaller;
-    const isBgCallerGen = isGen && !isAuxGen && (isPluginGen || isQuietGen);
+    // 没有真实对话主流程信号（用户发送 / 非 quiet 的 GENERATION_STARTED）就冒出来的「无第三方栈」生成请求：
+    // 多半是插件借 ST 通道调的（绘图/划线 tag、记忆、摘要等）。一律按后台任务——不占回复计时、不推 Bark。
+    // （2026-12-25 早间：5 次 1 秒级、发送 ~653 tok 的请求，没任何主流程事件，却被当主回复每完成一次就推一条 Bark）
+    const hasDialogFlow = dialogFlowSignalAt > 0 && (Date.now() - dialogFlowSignalAt < 5 * 60 * 1000)
+        && !(lastChatChangedAt && dialogFlowSignalAt < lastChatChangedAt);
+    const isNoFlowGen = isGen && !isAuxGen && !isPluginGen && !isQuietGen && !hasDialogFlow;
+    const isBgCallerGen = isGen && !isAuxGen && (isPluginGen || isQuietGen || isNoFlowGen);
     const isMainGen = isGen && !isAuxGen && !isBgCallerGen;
     const isDraw = isDrawUrl;
     const isPrep = url.indexOf('/baibaoku/v1/tokenizers') !== -1 || url.indexOf('/baibaoku/v1/vec') !== -1 || url.indexOf('/api/stats/') !== -1;
     if (isPrep) prepActive++;
     let auxJob = null, drawJob = null;
     if (isAuxGen) auxJob = auxStart('tag', genCaller || '柏宝绘');
-    if (isBgCallerGen) auxJob = auxStart('bg', (genFolder && genCaller) ? genCaller : (isQuietGen ? '后台任务' : (genCaller || '插件')));
+    if (isBgCallerGen) auxJob = auxStart('bg', isNoFlowGen
+        ? ((genCaller && genCaller !== '酒馆本体') ? genCaller : '后台AI')
+        : ((genFolder && genCaller) ? genCaller : (isQuietGen ? '后台任务' : (genCaller || '插件'))));
     if (isDraw) drawJob = auxStart('draw', genCaller || '绘图');
     let mySeq = 0, myRound = null;
     if (isMainGen) {
@@ -784,7 +794,7 @@ window.fetch = async function (...args) {
             if (myRound && !myRound.ms) myRound.ms = Math.round(performance.now() - t0);
             if (mySeq === genSeq) genPhase('fail', { sm: String(res.status), note: '接口返回失败', doneMs: Math.round(performance.now() - t0) });
         }
-        push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0] });
+        push({ t: now(), kind: 'fetch', ms: Math.round(performance.now() - t0), status: res.status, method: (args[1] && args[1].method) || 'GET', url: url.split('?')[0], caller: genCaller || genFolder || '' });
         // 写完聊天/传图也算"这次回复还在忙"（整体耗时算到这些收尾动作为止，不把 6 秒静默确认算进去）
         try { if (REPLY.active && url.indexOf('/api/') !== -1 && /\/api\/(chats\/save|images\/upload|files\/upload)/.test(url)) REPLY.lastBusyPerf = performance.now(); } catch (_) {}
         // 生成类请求：旁路观察（首字 / 报错 / 字数）；genOpen 在 watchGenerate 结束/提前返回时释放
@@ -882,6 +892,7 @@ function hookEvents() {
                 push({ t: now(), kind: 'event', event: name });
                 if (name === 'MESSAGE_SENT') {
                     lastUserSentAt = Date.now();
+                    dialogFlowSignalAt = Date.now();
                     cancelDone();
                     // 整体回复计时从"用户发送"开始（百宝库多轮请求都算在同一次回复里）
                     try { replyBegin(performance.now(), Date.now()); GEN.reply = null; } catch (_) {}
@@ -891,6 +902,8 @@ function hookEvents() {
                     // 记录类型：normal/swipe/regenerate/continue/impersonate 属对话主流程；quiet 是摘要/记忆等后台任务
                     lastGenStartedEventAt = Date.now();
                     lastGenStartedType = (a && typeof a[0] === 'string') ? a[0] : '';
+                    // 非 quiet、非 dryRun 的 GENERATION_STARTED 才算真实对话主流程信号（打开聊天空事件/quiet 后台生成不算）
+                    if (!(a && a[2]) && lastGenStartedType !== 'quiet') dialogFlowSignalAt = Date.now();
                     // 新一轮开始：取消"待确认的完成"，状态回到已发送
                     cancelDone();
                     // 打开/切换聊天时 ST 或百宝库也可能抛 GENERATION_STARTED（并没有真正发请求）：
@@ -900,13 +913,18 @@ function hookEvents() {
                     if (GEN.phase !== 'wait' && GEN.phase !== 'receiving' && (freshSend || active)) genPhase('sent', { roundNo: 0, caller: '', t0: Date.now(), chars: 0, doneMs: 0, sm: '', note: '' });
                 } else if (name === 'GENERATION_STOPPED') {
                     genStoppedAt = Date.now();
+                    dialogFlowSignalAt = 0;   // 对话主流程结束，清掉信号
                     genForceFinish(true);   // 已停止：别继续挂着"等上游/输出中"，也不算完成
+                } else if (name === 'CHAT_CHANGED') {
+                    lastChatChangedAt = Date.now();
+                    dialogFlowSignalAt = 0;   // 切聊天：一次对话流程就此结束
                 }
             });
         });
         // 回复完成：不再"一收到结束就宣布完成"——先等几秒看有没有新一轮（百宝库会分段续写）
         if (ev.GENERATION_ENDED) {
             es.on(ev.GENERATION_ENDED, () => {
+                dialogFlowSignalAt = 0;   // 这一轮对话主流程已结束
                 genForceFinish();   // 已结束但阶段还挂在"等上游/输出中"（被百宝库接管/请求挂死）→ 收尾
                 candidateDone('ended');
             });
@@ -1912,7 +1930,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.38</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.39</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2156,8 +2174,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.38 已启动（修复：第三方插件后台AI请求一律不算主回复/不推 Bark；新增识别柏宝绘三创·划线队列 ST-BaiBai-Image-R3-SanChuang）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.38 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.39 已启动（修复：没有对话主流程信号的后台/绘图 AI 请求一律不推 Bark，fetch 日志带 caller 来源）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.39 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
