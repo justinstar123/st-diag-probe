@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.40
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.41
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -989,6 +989,52 @@ function winDims() {
 }
 
 // ----------  日志窗口 ----------
+// 日志窗口显示用的"通俗中文"对照：把酒馆事件名/接口路径/内部小记录翻成人话
+const LOG_EVENT_CN = {
+    SETTINGS_UPDATED: '设置已保存',
+    MESSAGE_SENT: '你发了消息',
+    MESSAGE_RECEIVED: '收到 AI 回复',
+    GENERATION_STARTED: '开始生成',
+    GENERATION_ENDED: '生成结束',
+    GENERATION_STOPPED: '停止生成',
+    CHAT_CHANGED: '切换聊天'
+};
+function logEventCn(name) {
+    const s = String(name || '');
+    return LOG_EVENT_CN[s] || s;
+}
+function logUrlCn(u) {
+    const s = String(u || '');
+    const MAP = [
+        ['/api/settings/save', '保存设置'],
+        ['/api/settings/get', '读取设置'],
+        ['/api/chats/save', '保存聊天'],
+        ['/api/chats/get', '读取聊天'],
+        ['/api/backends/chat-completions/generate', '请求 AI 生成'],
+        ['/api/backends/chat-completions/status', '检查 AI 连接'],
+        ['/api/plugins/baibaoku/v1/tokenizers/bulk-count', '柏宝书·统计字数'],
+        ['/api/plugins/baibaoku/v1/vec/reconcile', '柏宝书·整理向量记忆'],
+        ['/api/plugins/baibaoku/v1/status', '柏宝书·查状态'],
+        ['/api/quick-replies/save', '保存快捷回复'],
+        ['/api/worldinfo/get', '读取世界书'],
+        ['/api/characters/get', '读取角色卡'],
+        ['/api/avatars/get', '读取头像'],
+        ['/api/extensions/version', '检查插件版本'],
+        ['/api/images/upload', '上传图片']
+    ];
+    for (let i = 0; i < MAP.length; i++) { if (s.indexOf(MAP[i][0]) !== -1) return MAP[i][1]; }
+    return s.replace(/^https?:\/\/[^/]+/, '');
+}
+function logInfoCn(note) {
+    const s = String(note || '');
+    if (/^orb-tap:/.test(s)) return '点了悬浮球';
+    if (/^open-console-click$/.test(s)) return '点了日志窗按钮';
+    if (/^orb-click\//.test(s)) return '点了悬浮球（' + s.replace(/^orb-click\//, '') + '）';
+    if (/^win-check /.test(s)) return '检查窗口位置和大小';
+    if (/^boot-ok /.test(s)) return '页面加载完成 ' + ((s.match(/v\d+\.\d+\.\d+/) || [''])[0]);
+    if (/^画中画请求成功发出/.test(s)) return '画中画已开启';
+    return s;
+}
 function buildConsoleWindow() {
     try {
         const d = winDims();
@@ -1266,13 +1312,14 @@ function buildConsoleWindow() {
                     text = text.trim().split('\n').filter(Boolean).slice(-cfg().consoleLines).map(l => {
                         try {
                             const o = JSON.parse(l);
-                            if (o.kind === 'fetch') return o.t + '  ' + o.ms + 'ms  ' + o.status + '  ' + (o.url || '');
+                            if (o.kind === 'fetch') return o.t + '  ' + o.ms + 'ms  ' + o.status + '  ' + logUrlCn(o.url || '');
                             if (o.kind === 'ttft') return o.t + '  首包 ' + (o.ms / 1000).toFixed(2) + 's  <- 接口/线路延时' + (o.note ? '（' + o.note + '）' : '');
                             if (o.kind === 'stats') return o.t + '  [统计] ' + (o.note || '');
                             if (o.kind === 'fail') return o.t + '  [失败] ' + (o.sm ? o.sm + ' ' : '') + (o.ms / 1000).toFixed(1) + 's  ' + (o.note || '');
-                            if (o.kind === 'event') return o.t + '  [事件] ' + o.event;
+                            if (o.kind === 'event') return o.t + '  [事件] ' + logEventCn(o.event);
                             if (o.kind === 'stage') return o.t + '  [阶段] ' + (o.note || '');
                             if (o.kind === 'srv') return o.t + '  [服务端] ' + (o.note || '');
+                            if (o.kind === 'info') return o.t + '  ' + logInfoCn(o.note || '');
                             return o.t + '  ' + (o.kind || '') + '  ' + (o.note || '');
                         } catch (_) { return l; }
                     }).join('\n');
@@ -1959,7 +2006,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.40</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.41</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2203,8 +2250,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.40 已启动（修复：某轮 401/报错先押后 12 秒，后续轮次重试成功就不推失败 Bark；整段没救才推）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.40 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.41 已启动（日志窗通俗中文：事件名/接口路径/常用小记录翻成人话）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.41 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
