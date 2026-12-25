@@ -1,6 +1,6 @@
 'use strict';
 /**
- * [diag-probe] 诊断探针&通知 - 前端 v1.15.39
+ * [diag-probe] 诊断探针&通知 - 前端 v1.15.40
  * 1. 静默记录：fetch 包装 + 事件钩子 + localStorage 兜底 + 服务端同步
  * 2.  贴边悬浮球（柏宝书模式，z-index 拉满，双端可见）
  * 3.  日志窗口：美观深色面板，支持上下滚动查看详情；大/中/小三种尺寸 + 横屏/竖屏切换；
@@ -204,6 +204,8 @@ let lastGenStartedType = '';   // GENERATION_STARTED 的 type（normal/swipe/reg
 let dialogFlowSignalAt = 0;    // 最近一次真实对话主流程信号（MESSAGE_SENT / 非 quiet 的 GENERATION_STARTED）；GENERATION_ENDED/STOPPED/切聊天时清空
 let lastChatChangedAt = 0;     // 最近一次切换聊天（用来过滤切换时尾随的 GENERATION_STARTED）
 let genStoppedAt = 0; // 最近一次"停止/中断"时刻（百宝库每轮收尾也会补 GENERATION_STOPPED，不能当失败也不能当完成）
+let pendingFail = null; // 待确认的失败：某轮报错先不推 Bark，等后续轮次是否自动重试接上；整段都没救才推
+const FAIL_BARK_DELAY_MS = 12000;
 let doneTimer = null; // 完成确认的静默计时器
 const DONE_QUIET_MS = 6000;   // 这 6 秒内没有新一轮开始，才算"真的回复完了"
 // 一次"用户发送 → 最终完成"的整体记录：百宝库可能拆成多轮生成请求，单轮 GEN.t0 代表不了整体耗时
@@ -236,6 +238,29 @@ function candidateDone(src) {
 }
 function cancelDone() {
     if (doneTimer) { try { clearTimeout(doneTimer); } catch (_) {} doneTimer = null; }
+}
+// 失败先"押后"：像中转站偶发 401 这种，ST 会自动重试下一轮并成功出正文。
+// 立刻推 Bark 就会先弹一条「✗ 生成失败 401」再弹「✓ 已完成」。这里先等 12 秒/看有没有新轮次接上，
+// 接上了就取消不推；整段到点仍停在失败状态，才真的推失败 Bark。
+function queueFailBark(payload) {
+    try {
+        if (pendingFail) { try { clearTimeout(pendingFail.timer); } catch (_) {} pendingFail = null; }
+        const p = { payload: payload, at: Date.now(), timer: 0 };
+        pendingFail = p;
+        p.timer = setTimeout(() => {
+            if (pendingFail !== p) return;
+            pendingFail = null;
+            if (GEN.phase !== 'fail') return;   // 期间已有新轮次/成功，不算失败
+            try { push(Object.assign({}, payload, { t: now() })); } catch (_) {}
+        }, FAIL_BARK_DELAY_MS);
+        try { push({ t: now(), kind: 'stage', note: '上游返回错误 ' + ((payload && payload.sm) || '') + '，先等后续轮次是否自动重试（成功则不推 Bark）' }); } catch (_) {}
+    } catch (_) { try { push(payload); } catch (_) {} }
+}
+function cancelPendingFail(why) {
+    if (!pendingFail) return;
+    try { clearTimeout(pendingFail.timer); } catch (_) {}
+    const pp = pendingFail; pendingFail = null;
+    try { push({ t: now(), kind: 'info', note: '上一轮失败（' + ((pp.payload && pp.payload.sm) || '') + '）已被后续接上，不推 Bark' + (why ? '：' + why : '') }); } catch (_) {}
 }
 function genPhase(p, extra) {
     const old = GEN.phase;
@@ -592,7 +617,7 @@ function watchGenerate(url, res, t0, mySeq, round) {
             const msErr = Math.round(performance.now() - t0);
             if (round && !round.ms) round.ms = msErr;
             genPhase('fail', { sm: code, note: snippet.slice(0, 60), doneMs: msErr });
-            push({
+            queueFailBark({
                 t: now(), kind: 'fail',
                 ms: msErr,
                 sm: code,
@@ -606,7 +631,7 @@ function watchGenerate(url, res, t0, mySeq, round) {
             const msEmpty = Math.round(performance.now() - t0);
             if (round && !round.ms) round.ms = msEmpty;
             genPhase('fail', { sm: '空回复', note: '上游返回空内容', doneMs: msEmpty });
-            push({ t: now(), kind: 'fail', ms: msEmpty, sm: '空回复', note: '上游返回空内容', url: url.split('?')[0] });
+            queueFailBark({ t: now(), kind: 'fail', ms: msEmpty, sm: '空回复', note: '上游返回空内容', url: url.split('?')[0] });
             return;
         }
         if (ended) {
@@ -696,7 +721,7 @@ function watchGenerate(url, res, t0, mySeq, round) {
                 if (outChars > 0 || firstContentMs > 0) {
                     // 已经读到正文后中途断开：才算真断流失败
                     genPhase('fail', { sm: '网络', note: '输出中途断开', doneMs: ms });
-                    push({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
+                    queueFailBark({ t: now(), kind: 'fail', ms: ms, sm: '网络', note: '输出中途断开', url: url.split('?')[0] });
                 } else {
                     // 还没读到正文就被中止：多半是百宝库接管 / ST 主动取消（非流式响应被 abort），不算失败
                     // 否则会误报「网络失败」并触发一条错误的 Bark，真正的完成交给事件钩子判断
@@ -766,6 +791,7 @@ window.fetch = async function (...args) {
     if (isDraw) drawJob = auxStart('draw', genCaller || '绘图');
     let mySeq = 0, myRound = null;
     if (isMainGen) {
+        cancelPendingFail('已发起下一轮');   // 新轮次接上了：上一轮的失败先不推 Bark
         genInFlight++;
         genOpen++;
         mySeq = ++genSeq;
@@ -833,6 +859,7 @@ window.fetch = async function (...args) {
 // 回复完成：画中画亮绿勾 + 通知后端发 Bark
 function notifyDone(src) {
     if (GEN.phase === 'fail') return;  // 本轮已判失败，别被残留信号改回"完成"
+    cancelPendingFail('回复完成');
     const t = Date.now();
     if (t - lastDoneAt < 5000) return;
     lastDoneAt = t;
@@ -914,10 +941,12 @@ function hookEvents() {
                 } else if (name === 'GENERATION_STOPPED') {
                     genStoppedAt = Date.now();
                     dialogFlowSignalAt = 0;   // 对话主流程结束，清掉信号
+                    cancelPendingFail('用户停止');
                     genForceFinish(true);   // 已停止：别继续挂着"等上游/输出中"，也不算完成
                 } else if (name === 'CHAT_CHANGED') {
                     lastChatChangedAt = Date.now();
                     dialogFlowSignalAt = 0;   // 切聊天：一次对话流程就此结束
+                    cancelPendingFail('切换聊天');
                 }
             });
         });
@@ -935,7 +964,7 @@ function hookEvents() {
                     const ctx2 = getContext();
                     const list = ctx2.chat || [];
                     const last = list[list.length - 1];
-                    if (last && last.is_user !== true) { try { replyTouchBusy(); } catch (_) {} genForceFinish(); candidateDone('message'); }
+                    if (last && last.is_user !== true) { try { replyTouchBusy(); } catch (_) {} cancelPendingFail('收到回复'); genForceFinish(); candidateDone('message'); }
                 } catch (_) {}
             });
         }
@@ -1930,7 +1959,7 @@ function buildSettingsPanel() {
             '<div class="inline-drawer">'+
             '<div class="inline-drawer-toggle inline-drawer-header"><b>诊断探针&通知</b><div class="inline-drawer-icon fa-solid fa-chevron-down"></div></div>'+
             '<div class="inline-drawer-content">'+
-            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.39</b></div>'+
+            '<div class="diag-note" style="margin:2px 0 6px;">静默记录动作耗时；AI 回复完成时推送 Bark。当前版本 <b>v1.15.40</b></div>'+
             row('悬浮球', '<button id="diag_set_orb" class="diag-sw">关</button>') +
             row('日志窗口', '<button id="diag_set_win" class="diag-sw">关</button>') +
             row('画中画', '<button id="diag_set_pip" class="diag-sw">关</button>') +
@@ -2174,8 +2203,8 @@ function boot() {
             save();
         }
     } catch (_) {}
-    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.39 已启动（修复：没有对话主流程信号的后台/绘图 AI 请求一律不推 Bark，fetch 日志带 caller 来源）'});
-    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.39 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
+    push({ t: now(), kind: 'info', note: 'diag-probe v1.15.40 已启动（修复：某轮 401/报错先押后 12 秒，后续轮次重试成功就不推失败 Bark；整段没救才推）'});
+    directReport({ t: now(), kind: 'info', note: 'boot-ok v1.15.40 ua='+ navigator.userAgent.slice(0, 80) + 'w='+ window.innerWidth });
     try {
         window.addEventListener('error', (ev) => {
             const m = String((ev && ev.message) || '') + '@'+ String((ev && ev.filename) || '').split('/').pop() + ':'+ (ev && ev.lineno);
