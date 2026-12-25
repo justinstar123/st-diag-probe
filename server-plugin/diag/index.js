@@ -99,7 +99,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.12';
+const SERVER_VERSION = '1.7.13';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -469,6 +469,51 @@ async function init(router) {
     };
     router.get('/install-file', doInstallFile);
     router.post('/install-file', doInstallFile);
+
+    // 远程改写一个第三方前端扩展里的文本文件（如把小手机衣柜 600 件上限调大）：只允许 public/scripts/extensions/third-party/<扩展>/ 下
+    // 用法：POST /write-ext-file?key=diag6666  body: { path: 'public/scripts/extensions/third-party/ST-iPhonie/core/wardrobe.js', content: '...' }
+    // 原文件自动备份为 <文件名>.bak-时间戳
+    const doWriteExtFile = (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const body = req.body || {};
+        const rel = String(body.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const content = typeof body.content === 'string' ? body.content : '';
+        if (!rel || !content) return res.status(400).json({ ok: false, msg: '需要 path 和 content' });
+        if (rel.indexOf('..') !== -1) return res.status(400).json({ ok: false, msg: 'path 不允许 ..' });
+        if (!/^public\/scripts\/extensions\/third-party\/[^/]+\/[\w.\/-]+$/.test(rel)) return res.status(400).json({ ok: false, msg: '只允许写 public/scripts/extensions/third-party/ 下的文件' });
+        const stRoot = path.resolve(__dirname, '..', '..', '..');
+        const target = path.resolve(stRoot, rel);
+        const extRoot = path.resolve(stRoot, 'public', 'scripts', 'extensions', 'third-party');
+        if (target.indexOf(extRoot + path.sep) !== 0) return res.status(400).json({ ok: false, msg: '目标路径越界' });
+        try {
+            if (!fs.existsSync(target)) return res.status(404).json({ ok: false, msg: '目标文件不存在: ' + target });
+            const backup = target + '.bak-' + Date.now();
+            fs.copyFileSync(target, backup);
+            fs.writeFileSync(target, content, 'utf8');
+            console.log('[diag] 已写入扩展文件: ' + target + ' (' + Buffer.byteLength(content) + ' 字节)');
+            return res.json({ ok: true, target: target, backup: backup, bytes: Buffer.byteLength(content) });
+        } catch (e) { return res.json({ ok: false, msg: String((e && e.message) || e) }); }
+    };
+    router.post('/write-ext-file', express.json({ limit: '8mb' }), doWriteExtFile);
+
+    // 共享文件分片上传：把文本按顺序拼到 public/diag-share/<name>（给手机浏览器直接下载大文件用的中转）
+    // 用法：POST /share-chunk?key=diag6666&name=wardrobe-pack.json&start=1 (第一片) / 不带 start (后续追加)，body 为纯文本分片
+    const doShareChunk = (req, res) => {
+        if (!checkKey(req)) return res.status(403).send('bad key');
+        const name = String(req.query.name || '').replace(/[^A-Za-z0-9_.-]/g, '');
+        const start = String(req.query.start || '') === '1';
+        if (!name || name.indexOf('..') !== -1) return res.status(400).json({ ok: false, msg: 'name 不对' });
+        const shareDir = path.resolve(__dirname, '..', '..', '..', 'public', 'diag-share');
+        const target = path.join(shareDir, name);
+        try {
+            fs.mkdirSync(shareDir, { recursive: true });
+            const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : '', 'utf8');
+            if (!buf.length) return res.status(400).json({ ok: false, msg: '空分片' });
+            if (start) fs.writeFileSync(target, buf); else fs.appendFileSync(target, buf);
+            return res.json({ ok: true, target: target, bytes: fs.statSync(target).size });
+        } catch (e) { return res.json({ ok: false, msg: String((e && e.message) || e) }); }
+    };
+    router.post('/share-chunk', express.raw({ type: () => true, limit: '16mb' }), doShareChunk);
 
     router.get('/log', (req, res) => {
         if (!checkKey(req)) return res.status(403).send('bad key');
