@@ -99,7 +99,7 @@ async function selfUpdate() {
 setInterval(selfUpdate, 6 * 3600 * 1000).unref();
 
 const KEY = 'diag6666';
-const SERVER_VERSION = '1.7.13';
+const SERVER_VERSION = '1.7.14';
 const LOG_PATH = path.join(__dirname, '..', '..', 'diag_log.jsonl');
 const CONSOLE_PATH = path.join(__dirname, '..', '..', 'server_log.txt');
 const CONSOLE_OLD = CONSOLE_PATH + '.old';
@@ -481,7 +481,7 @@ async function init(router) {
         if (!rel || !content) return res.status(400).json({ ok: false, msg: '需要 path 和 content' });
         if (rel.indexOf('..') !== -1) return res.status(400).json({ ok: false, msg: 'path 不允许 ..' });
         if (!/^public\/scripts\/extensions\/third-party\/[^/]+\/[\w.\/-]+$/.test(rel)) return res.status(400).json({ ok: false, msg: '只允许写 public/scripts/extensions/third-party/ 下的文件' });
-        const stRoot = path.resolve(__dirname, '..', '..', '..');
+        const stRoot = path.resolve(__dirname, '..', '..');
         const target = path.resolve(stRoot, rel);
         const extRoot = path.resolve(stRoot, 'public', 'scripts', 'extensions', 'third-party');
         if (target.indexOf(extRoot + path.sep) !== 0) return res.status(400).json({ ok: false, msg: '目标路径越界' });
@@ -503,7 +503,7 @@ async function init(router) {
         const name = String(req.query.name || '').replace(/[^A-Za-z0-9_.-]/g, '');
         const start = String(req.query.start || '') === '1';
         if (!name || name.indexOf('..') !== -1) return res.status(400).json({ ok: false, msg: 'name 不对' });
-        const shareDir = path.resolve(__dirname, '..', '..', '..', 'public', 'diag-share');
+        const shareDir = path.resolve(__dirname, '..', '..', 'public', 'diag-share');
         const target = path.join(shareDir, name);
         try {
             fs.mkdirSync(shareDir, { recursive: true });
